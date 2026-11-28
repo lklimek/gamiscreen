@@ -1142,9 +1142,6 @@ impl Store {
         device: &str,
         minutes: &[i64],
     ) -> Result<i32, StorageError> {
-        use schema::{balances, usage_minutes};
-
-        use crate::storage::models::NewUsageMinute;
         if minutes.is_empty() {
             return Err(StorageError::InvalidInput(
                 "no minutes provided".to_string(),
@@ -1156,7 +1153,7 @@ impl Store {
         let window_past = 7 * 24 * 60; // 7 days back
         if minutes
             .iter()
-            .any(|&m| m < now_minute - window_past || m > now_minute)
+            .any(|&m| m < now_minute - window_past || m > now_minute + 5)
         {
             return Err(StorageError::InvalidInput(
                 "minute timestamp out of acceptable range".to_string(),
@@ -1170,53 +1167,24 @@ impl Store {
             let mut conn = pool.get()?;
             configure_sqlite_conn(&mut conn)?;
             conn.immediate_transaction(|conn| -> Result<i32, StorageError> {
-                use gamiscreen_shared::api::CalendarMode;
-                use schema::accounted_minutes as account;
+                use schema::deferred_observations as pending;
 
-                let mut credit = balances::table
-                    .find(&child_owned)
-                    .select(balances::minutes_remaining)
-                    .first::<i32>(conn)?;
-                let mut minutes_vec = minutes_vec;
-                minutes_vec.sort_unstable();
-                minutes_vec.dedup();
-                for m in minutes_vec {
-                    let observation = NewUsageMinute {
-                        child_id: &child_owned,
-                        minute_ts: m,
-                        device_id: &device_owned,
-                    };
-                    diesel::insert_into(usage_minutes::table)
-                        .values(&observation)
-                        .on_conflict_do_nothing()
-                        .execute(conn)?;
-                    let (plan, zone) = calendar::read_at(conn, &child_owned, m, chrono_tz::UTC)?;
-                    let instant = chrono::DateTime::from_timestamp(m * 60, 0)
-                        .ok_or_else(|| StorageError::InvalidInput("Invalid minute".into()))?;
-                    let mode = calendar::mode_at(&plan.windows, zone, instant);
-                    let label = match mode {
-                        CalendarMode::Free => "free",
-                        CalendarMode::Earned => "earned",
-                        CalendarMode::Blocked => "blocked",
-                    };
-                    let cost = i32::from(mode == CalendarMode::Earned && credit > 0);
-                    let inserted = diesel::insert_into(account::table)
-                        .values((
-                            account::child_id.eq(&child_owned),
-                            account::minute_ts.eq(m),
-                            account::mode.eq(label),
-                            account::charged.eq(cost),
-                        ))
-                        .on_conflict_do_nothing()
-                        .execute(conn)?;
-                    if inserted != 0 {
-                        credit -= cost;
+                let mut due = Vec::new();
+                for minute in minutes_vec {
+                    if minute <= now_minute {
+                        due.push((minute, device_owned.clone()));
+                    } else {
+                        diesel::insert_into(pending::table)
+                            .values((
+                                pending::child_id.eq(&child_owned),
+                                pending::minute_ts.eq(minute),
+                                pending::device_id.eq(&device_owned),
+                            ))
+                            .on_conflict_do_nothing()
+                            .execute(conn)?;
                     }
                 }
-                diesel::update(balances::table.find(&child_owned))
-                    .set(balances::minutes_remaining.eq(credit))
-                    .execute(conn)?;
-                Ok(credit)
+                calendar::settle_due(conn, &child_owned, now_minute, due)
             })
         })
         .await?

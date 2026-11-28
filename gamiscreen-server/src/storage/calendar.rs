@@ -81,6 +81,76 @@ pub(super) fn read_at(
     }
 }
 
+/// Settle each child's observed minute once, including legacy reports that are now due.
+/// Called inside the caller's immediate transaction so access and accounting agree.
+pub(super) fn settle_due(
+    conn: &mut SqliteConnection,
+    child: &str,
+    minute: i64,
+    mut observations: Vec<(i64, String)>,
+) -> Result<i32, StorageError> {
+    use super::models::NewUsageMinute;
+    use super::schema::{
+        accounted_minutes as account, balances, deferred_observations as pending, usage_minutes,
+    };
+    let due = pending::table
+        .filter(pending::child_id.eq(child))
+        .filter(pending::minute_ts.le(minute));
+    let queued = due
+        .select((pending::minute_ts, pending::device_id))
+        .load::<(i64, String)>(conn)?;
+    if !queued.is_empty() {
+        diesel::delete(due).execute(conn)?;
+        observations.extend(queued);
+    }
+    let initial = balances::table
+        .find(child)
+        .select(balances::minutes_remaining)
+        .first::<i32>(conn)?;
+    let mut credit = initial;
+    observations.sort_unstable();
+    observations.dedup();
+    for (m, device) in observations {
+        let observation = NewUsageMinute {
+            child_id: child,
+            minute_ts: m,
+            device_id: &device,
+        };
+        diesel::insert_into(usage_minutes::table)
+            .values(&observation)
+            .on_conflict_do_nothing()
+            .execute(conn)?;
+        let (plan, zone) = read_at(conn, child, m, chrono_tz::UTC)?;
+        let instant = chrono::DateTime::from_timestamp(m * 60, 0)
+            .ok_or_else(|| StorageError::InvalidInput("Invalid minute".into()))?;
+        let mode = mode_at(&plan.windows, zone, instant);
+        let label = match mode {
+            CalendarMode::Free => "free",
+            CalendarMode::Earned => "earned",
+            CalendarMode::Blocked => "blocked",
+        };
+        let cost = i32::from(mode == CalendarMode::Earned && credit > 0);
+        let inserted = diesel::insert_into(account::table)
+            .values((
+                account::child_id.eq(child),
+                account::minute_ts.eq(m),
+                account::mode.eq(label),
+                account::charged.eq(cost),
+            ))
+            .on_conflict_do_nothing()
+            .execute(conn)?;
+        if inserted != 0 {
+            credit -= cost;
+        }
+    }
+    if credit != initial {
+        diesel::update(balances::table.find(child))
+            .set(balances::minutes_remaining.eq(credit))
+            .execute(conn)?;
+    }
+    Ok(credit)
+}
+
 #[derive(Default)]
 pub struct DailyUsage {
     pub total: i32,
@@ -133,15 +203,13 @@ impl Store {
         child: String,
         minute: i64,
     ) -> Result<(i32, bool), StorageError> {
-        use super::schema::{accounted_minutes as a, balances};
+        use super::schema::accounted_minutes as a;
         let pool = self.pool.clone();
         tokio::task::spawn_blocking(move || {
             let mut conn = pool.get()?;
-            conn.transaction(|conn| {
-                let credit = balances::table
-                    .find(&child)
-                    .select(balances::minutes_remaining)
-                    .first(conn)?;
+            configure_sqlite_conn(&mut conn)?;
+            conn.immediate_transaction(|conn| {
+                let credit = settle_due(conn, &child, minute, Vec::new())?;
                 let paid = a::table
                     .find((&child, minute))
                     .select(a::charged)

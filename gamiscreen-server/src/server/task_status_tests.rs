@@ -387,3 +387,64 @@ async fn heartbeat_defers_future_minutes_without_dropping_valid_usage() {
         vec![now - 1]
     );
 }
+
+#[tokio::test]
+async fn legacy_heartbeat_preserves_distinct_minutes_across_retries() {
+    let (state, _dir) = setup(3).await;
+    let now = chrono::Utc::now().timestamp() / 60;
+    let plan = api::CalendarPlan {
+        revision: 0,
+        windows: (1..=7)
+            .map(|day| api::CalendarWindow {
+                day: day.to_string(),
+                start: 0,
+                end: 1440,
+                mode: api::CalendarMode::Earned,
+            })
+            .collect(),
+    };
+    state
+        .store
+        .save_calendar("alice".into(), plan, chrono_tz::UTC)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        let _ = api_device_heartbeat(
+            State(state.clone()),
+            auth(Some("alice")),
+            Path(ChildDevicePath {
+                id: "alice".into(),
+                device_id: "pc".into(),
+            }),
+            Query(HeartbeatOptions::default()),
+            Json(api::HeartbeatReq {
+                minutes: vec![now + 2, now + 3],
+            }),
+        )
+        .await
+        .unwrap();
+    }
+    for (minute, expected) in [
+        (now, (3, false)),
+        (now + 2, (2, true)),
+        (now + 3, (1, true)),
+        (now + 3, (1, true)),
+    ] {
+        assert_eq!(
+            state
+                .store
+                .current_credit("alice".into(), minute)
+                .await
+                .unwrap(),
+            expected
+        );
+    }
+    assert_eq!(
+        state
+            .store
+            .list_usage_minutes("alice", now, now + 4)
+            .await
+            .unwrap(),
+        vec![now + 2, now + 3]
+    );
+}

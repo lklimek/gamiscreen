@@ -222,17 +222,7 @@ async fn main_loop(
                 .copied()
                 .collect();
             if batch.is_empty() {
-                api::rest::child_remaining(&base, &claims.tenant_id, &child_id, &token)
-                    .await
-                    .map(|status| {
-                        Some(HeartbeatResp {
-                            server_time_ms: status.server_time_ms,
-                            remaining_minutes: status.remaining_minutes,
-                            balance: status.balance,
-                            blocked_by_tasks: status.blocked_by_tasks,
-                        })
-                    })
-                    .map_err(|e| AppError::Http(format!("status refresh error: {e}")))
+                refresh_status(&base, &claims.tenant_id, &child_id, &token).await
             } else {
                 send_pending(
                     &base,
@@ -327,6 +317,23 @@ async fn main_loop(
     Ok(())
 }
 
+async fn refresh_status(
+    base: &str,
+    tenant_id: &str,
+    child_id: &str,
+    token: &str,
+) -> Result<Option<HeartbeatResp>, AppError> {
+    let status = api::rest::child_remaining(base, tenant_id, child_id, token)
+        .await
+        .map_err(|e| AppError::Http(format!("status refresh error: {e}")))?;
+    Ok(Some(HeartbeatResp {
+        server_time_ms: status.server_time_ms,
+        remaining_minutes: status.remaining_minutes,
+        balance: status.balance,
+        blocked_by_tasks: status.blocked_by_tasks,
+    }))
+}
+
 async fn send_pending(
     base: &str,
     tenant_id: &str,
@@ -336,11 +343,18 @@ async fn send_pending(
     pending_minutes: &mut PendingMinutes,
     mut minutes: Vec<i64>,
 ) -> Result<Option<HeartbeatResp>, AppError> {
-    let resp = api::rest::child_device_heartbeat_with_minutes(
+    let resp = match api::rest::child_device_heartbeat_with_minutes(
         base, tenant_id, child_id, device_id, token, &minutes,
     )
     .await
-    .map_err(|e| AppError::Http(format!("heartbeat error: {e}")))?;
+    {
+        Ok(response) => response,
+        Err(RestError::Status { status: 400, .. }) => {
+            warn!("Observation timestamps rejected; synchronizing the server clock");
+            return refresh_status(base, tenant_id, child_id, token).await;
+        }
+        Err(e) => return Err(AppError::Http(format!("heartbeat error: {e}"))),
+    };
     if let Some(ms) = resp.server_time_ms {
         minutes.retain(|m| *m <= ms / 60_000);
     }

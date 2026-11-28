@@ -5,21 +5,25 @@ use diesel::prelude::*;
 use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
 use gamiscreen_server::storage::{Store, schema};
 
+fn migrate_through(conn: &mut SqliteConnection, version: &str) {
+    const MIGRATIONS: EmbeddedMigrations = embed_migrations!();
+    let legacy: Vec<_> =
+        <EmbeddedMigrations as MigrationSource<diesel::sqlite::Sqlite>>::migrations(&MIGRATIONS)
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.name().version().to_string().as_str() <= version)
+            .collect();
+    conn.applied_migrations().unwrap();
+    conn.run_migrations(&legacy).unwrap();
+}
+
 #[tokio::test]
 async fn upgrades_existing_tasks_without_losing_history() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("upgrade.db");
     let path = path.to_str().unwrap();
     let mut conn = SqliteConnection::establish(path).unwrap();
-    const MIGRATIONS: EmbeddedMigrations = embed_migrations!();
-    let legacy: Vec<_> =
-        <EmbeddedMigrations as MigrationSource<diesel::sqlite::Sqlite>>::migrations(&MIGRATIONS)
-            .unwrap()
-            .into_iter()
-            .filter(|m| m.name().version().to_string() != "00000000000011")
-            .collect();
-    conn.applied_migrations().unwrap();
-    conn.run_migrations(&legacy).unwrap();
+    migrate_through(&mut conn, "00000000000010");
     conn.batch_execute(
         "PRAGMA foreign_keys = ON;
          INSERT INTO children (id, display_name) VALUES ('alice', 'Alice');
@@ -69,7 +73,7 @@ async fn upgrades_existing_tasks_without_losing_history() {
 fn rollback_preserves_deleted_task_history() {
     let mut conn = SqliteConnection::establish(":memory:").unwrap();
     const MIGRATIONS: EmbeddedMigrations = embed_migrations!();
-    conn.run_pending_migrations(MIGRATIONS).unwrap();
+    migrate_through(&mut conn, "00000000000011");
     conn.batch_execute(
         "PRAGMA foreign_keys = ON;
          INSERT INTO children (id, display_name) VALUES ('alice', 'Alice');

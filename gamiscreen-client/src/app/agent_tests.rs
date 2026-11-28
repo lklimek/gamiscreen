@@ -261,3 +261,35 @@ async fn locked_session_flushes_only_acknowledged_backlog() {
     stop(cancel, agent).await;
     assert_eq!(std::fs::read_to_string(path).unwrap(), format!("{now}\n"));
 }
+
+#[tokio::test]
+async fn rejected_backlog_can_recover_the_server_clock_without_acknowledging_usage() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pending.log");
+    let minute = chrono::Utc::now().timestamp() / 60;
+    std::fs::write(&path, format!("{minute}\n")).unwrap();
+    let platform: Arc<dyn platform::Platform> = Arc::new(LockedPlatform::default());
+    let relocker = ReLocker::new(platform.clone());
+    relocker.enable(Some(0)).await;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let agent = spawn_agent(
+        &cancel,
+        format!("http://{}", listener.local_addr().unwrap()),
+        &relocker,
+        platform,
+        PendingMinutes::load(path.clone()).unwrap(),
+    );
+    let (stream, request) = next_request(&listener, Duration::from_secs(2)).await;
+    assert!(request.starts_with("POST "));
+    respond(stream, "400 Bad Request", "{}").await;
+    let (stream, request) = next_request(&listener, Duration::from_secs(2)).await;
+    assert!(request.starts_with("GET "));
+    respond(stream,"200 OK",&format!(r#"{{"child_id":"alice","server_time_ms":{},"remaining_minutes":30,"balance":0,"blocked_by_tasks":false}}"#,(minute-20)*60_000)).await;
+    wait_for_relocker(&relocker, false).await;
+    stop(cancel, agent).await;
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        format!("{minute}\n")
+    );
+}

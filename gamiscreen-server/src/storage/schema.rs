@@ -150,3 +150,10 @@ diesel::table! {
         charged -> Integer,
     }
 }
+diesel::table! {
+    deferred_observations (child_id, minute_ts, device_id) {
+        child_id -> Text,
+        minute_ts -> BigInt,
+        device_id -> Text,
+    }
+}
