@@ -99,13 +99,15 @@ export function ScheduleImport({
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
   const [example, setExample] = useState("");
+  const [exampleError, setExampleError] = useState("");
   async function showExample() {
+    setExampleError("");
     try {
       const response = await fetch("./example-schedule.json");
       if (!response.ok) throw new Error("Could not load the example file.");
       setExample(await response.text());
     } catch (e) {
-      setError(String(e));
+      setExampleError(String(e));
     }
   }
   async function read(file: File) {
@@ -158,6 +160,7 @@ export function ScheduleImport({
         }}
       >
         <summary>View example JSON</summary>
+        {exampleError && <p role="alert">{exampleError}</p>}
         <pre>{example}</pre>
       </details>
       <label>
