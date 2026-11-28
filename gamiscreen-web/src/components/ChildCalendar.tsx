@@ -59,6 +59,7 @@ export function ChildCalendar({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [loadError, setLoadError] = useState("");
   const [refresh, setRefresh] = useState(0);
   useEffect(() => {
     let alive = true,
@@ -68,6 +69,7 @@ export function ChildCalendar({
       try {
         const result = await getCalendar(childId);
         if (alive && seq === request) {
+          setLoadError("");
           setView(result);
           setDate(
             (d) =>
@@ -78,7 +80,7 @@ export function ChildCalendar({
           );
         }
       } catch (e) {
-        if (alive && seq === request) setError(String(e));
+        if (alive && seq === request) setLoadError(String(e));
       }
     }
     void load();
@@ -190,7 +192,7 @@ export function ChildCalendar({
           </label>
         )}
       </div>
-      {!view && !error && <p role="status">Loading schedule…</p>}
+      {!view && !loadError && <p role="status">Loading schedule…</p>}
       <div className="calendar-band" aria-hidden="true">
         {segments.map((s) => (
           <i
@@ -337,6 +339,7 @@ export function ChildCalendar({
           }}
         />
       )}
+      {loadError && <p role="alert">{loadError}</p>}
       {error && <p role="alert">{error}</p>}
       {notice && <p role="status">{notice}</p>}
     </section>

@@ -88,6 +88,7 @@ async fn calendar_controls_heartbeat_even_with_due_tasks() {
                 id: child.into(),
                 device_id: device.into(),
             }),
+            Query(HeartbeatOptions::default()),
             Json(api::HeartbeatReq {
                 minutes: vec![minute],
             }),
@@ -356,4 +357,33 @@ async fn task_status_submit_after_completion_today_is_rejected() {
         .await
         .unwrap();
     assert_eq!(state.store.pending_submissions_count().await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn heartbeat_defers_future_minutes_without_dropping_valid_usage() {
+    let (state, _dir) = setup(2).await;
+    let now = chrono::Utc::now().timestamp() / 60;
+    let Json(resp) = api_device_heartbeat(
+        State(state.clone()),
+        auth(Some("alice")),
+        Path(ChildDevicePath {
+            id: "alice".into(),
+            device_id: "pc".into(),
+        }),
+        Query(HeartbeatOptions { defer_future: true }),
+        Json(api::HeartbeatReq {
+            minutes: vec![now - 1, now + 3],
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(resp.server_time_ms.unwrap() / 60_000 < now + 3);
+    assert_eq!(
+        state
+            .store
+            .list_usage_minutes("alice", now - 1, now + 4)
+            .await
+            .unwrap(),
+        vec![now - 1]
+    );
 }

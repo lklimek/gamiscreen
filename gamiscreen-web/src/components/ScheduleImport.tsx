@@ -1,3 +1,4 @@
+import { getNativeBridge } from "../nativeBridge";
 import { useState } from "react";
 import type {
   CalendarMode,
@@ -97,6 +98,16 @@ export function ScheduleImport({
   const [preview, setPreview] = useState<CalendarPlan | null>(null),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
+  const [example, setExample] = useState("");
+  async function showExample() {
+    try {
+      const response = await fetch("./example-schedule.json");
+      if (!response.ok) throw new Error("Could not load the example file.");
+      setExample(await response.text());
+    } catch (e) {
+      setError(String(e));
+    }
+  }
   async function read(file: File) {
     setPreview(null);
     setError("");
@@ -134,11 +145,21 @@ export function ScheduleImport({
   return (
     <details>
       <summary>Import schedule</summary>
-      <p>
-        <a href="./example-schedule.json" download>
-          Download example JSON
-        </a>
-      </p>
+      {!getNativeBridge() && (
+        <p>
+          <a href="./example-schedule.json" download>
+            Download example JSON
+          </a>
+        </p>
+      )}
+      <details
+        onToggle={(e) => {
+          if (e.currentTarget.open && !example) void showExample();
+        }}
+      >
+        <summary>View example JSON</summary>
+        <pre>{example}</pre>
+      </details>
       <label>
         Schedule file
         <input

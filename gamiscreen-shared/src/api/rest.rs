@@ -111,7 +111,7 @@ pub async fn child_device_heartbeat_with_minutes(
         minutes: minutes.to_vec(),
     };
     let res = client
-        .post(url)
+        .post(format!("{url}?defer_future=true"))
         .bearer_auth(bearer)
         .json(&body)
         .send()

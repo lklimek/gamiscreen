@@ -180,6 +180,7 @@ async fn main_loop(
     let mut failures: u32 = 0;
     let fail_fuse_secs = HEARTBEAT_INTERVAL_SECS * 5;
     let mut permit_end = None;
+    let mut clock_offset_ms = 0_i64;
 
     loop {
         if cancel.is_cancelled() {
@@ -191,9 +192,11 @@ async fn main_loop(
             permit_end = None;
         }
         let next_poll = Duration::from_millis(
-            60_000 - chrono::Utc::now().timestamp_millis().rem_euclid(60_000) as u64,
+            60_000
+                - (chrono::Utc::now().timestamp_millis() + clock_offset_ms).rem_euclid(60_000)
+                    as u64,
         );
-        let poll_at = Instant::now() + next_poll;
+        let mut poll_at = Instant::now() + next_poll;
         let session_state =
             tokio::time::timeout(Duration::from_secs(2), platform.is_session_locked()).await;
         debug!(?session_state, "session lock status checked");
@@ -204,13 +207,26 @@ async fn main_loop(
             tokio::select! { _=cancel.cancelled()=>break, _=tokio::time::sleep_until(poll_at)=>{} }
             continue;
         }
+        let request_start = Instant::now();
         let response = tokio::time::timeout(Duration::from_secs(4), async {
+            let now_min = (chrono::Utc::now().timestamp_millis() + clock_offset_ms) / 60_000;
             if session_locked {
                 countdown_task.cancel().await;
+            } else if let Err(e) = pending_minutes.insert(now_min) {
+                warn!(error=%e,"Failed to persist observed minute");
+            }
+            let batch: Vec<_> = pending_minutes
+                .minutes
+                .range(now_min - 7 * 24 * 60..=now_min + 1)
+                .take(120)
+                .copied()
+                .collect();
+            if batch.is_empty() {
                 api::rest::child_remaining(&base, &claims.tenant_id, &child_id, &token)
                     .await
                     .map(|status| {
                         Some(HeartbeatResp {
+                            server_time_ms: status.server_time_ms,
                             remaining_minutes: status.remaining_minutes,
                             balance: status.balance,
                             blocked_by_tasks: status.blocked_by_tasks,
@@ -218,10 +234,6 @@ async fn main_loop(
                     })
                     .map_err(|e| AppError::Http(format!("status refresh error: {e}")))
             } else {
-                let now_min: i64 = chrono::Utc::now().timestamp() / 60;
-                if let Err(e) = pending_minutes.insert(now_min) {
-                    warn!(error=%e, "failed to append minute to pending log");
-                }
                 send_pending(
                     &base,
                     &claims.tenant_id,
@@ -229,6 +241,7 @@ async fn main_loop(
                     &device_id,
                     &token,
                     &mut pending_minutes,
+                    batch,
                 )
                 .await
             }
@@ -245,6 +258,11 @@ async fn main_loop(
                     "heartbeat ok"
                 );
                 failures = 0;
+                if let Some(ms) = resp.server_time_ms {
+                    clock_offset_ms = ms - chrono::Utc::now().timestamp_millis();
+                    poll_at = request_start
+                        + Duration::from_millis(60_000 - ms.rem_euclid(60_000) as u64);
+                }
                 let until = if resp.remaining_minutes > 0 {
                     poll_at + Duration::from_secs((resp.remaining_minutes as u64 - 1) * 60)
                 } else {
@@ -316,23 +334,16 @@ async fn send_pending(
     device_id: &str,
     token: &str,
     pending_minutes: &mut PendingMinutes,
+    mut minutes: Vec<i64>,
 ) -> Result<Option<HeartbeatResp>, AppError> {
-    // An expired observation stays on disk for diagnostics and cannot poison a valid batch.
-    let now = chrono::Utc::now().timestamp() / 60;
-    let minutes: Vec<_> = pending_minutes
-        .minutes
-        .range(now - 7 * 24 * 60..=now)
-        .take(120)
-        .copied()
-        .collect();
-    if minutes.is_empty() {
-        return Err(AppError::Http("No reportable session observations".into()));
-    }
     let resp = api::rest::child_device_heartbeat_with_minutes(
         base, tenant_id, child_id, device_id, token, &minutes,
     )
     .await
     .map_err(|e| AppError::Http(format!("heartbeat error: {e}")))?;
+    if let Some(ms) = resp.server_time_ms {
+        minutes.retain(|m| *m <= ms / 60_000);
+    }
     pending_minutes.mark_sent(&minutes)?;
     Ok(Some(resp))
 }

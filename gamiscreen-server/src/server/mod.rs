@@ -102,7 +102,15 @@ impl AppState {
 
     // Call while holding the child's mutex so status events preserve update order.
     async fn publish_child_status(&self, child_id: &str) -> Result<ChildStatus, AppError> {
-        let status = self.compute_child_status(child_id).await?;
+        self.publish_status_at(child_id, chrono::Utc::now()).await
+    }
+
+    async fn publish_status_at(
+        &self,
+        child_id: &str,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<ChildStatus, AppError> {
+        let status = self.compute_child_status(child_id, now).await?;
         let mut published = self.published_status.lock().await;
         if published.get(child_id).copied() != Some(status) {
             published.insert(child_id.to_string(), status);
@@ -128,8 +136,11 @@ impl AppState {
     }
 
     /// Compute (effective_remaining, balance, blocked_by_tasks) for a child.
-    async fn compute_child_status(&self, child_id: &str) -> Result<ChildStatus, AppError> {
-        let now = chrono::Utc::now();
+    async fn compute_child_status(
+        &self,
+        child_id: &str,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<ChildStatus, AppError> {
         let (remaining, paid) = self
             .store
             .current_credit(child_id.into(), now.timestamp() / 60)
@@ -809,8 +820,10 @@ async fn api_remaining(
     // ACL enforced by middleware
     let child_mutex = state.child_mutex(&id).await;
     let _child_guard = child_mutex.lock().await;
-    let status = state.publish_child_status(&id).await?;
+    let now = chrono::Utc::now();
+    let status = state.publish_status_at(&id, now).await?;
     Ok(Json(api::RemainingDto {
+        server_time_ms: Some(now.timestamp_millis()),
         child_id: id,
         remaining_minutes: status.usable,
         balance: status.debt,
@@ -1349,27 +1362,46 @@ async fn api_submit_task(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Default, Deserialize)]
+struct HeartbeatOptions {
+    #[serde(default)]
+    defer_future: bool,
+}
+
 async fn api_device_heartbeat(
     State(state): State<AppState>,
     Extension(_auth): Extension<AuthCtx>,
     Path(p): Path<ChildDevicePath>,
-    Json(body): Json<api::HeartbeatReq>,
+    Query(options): Query<HeartbeatOptions>,
+    Json(mut body): Json<api::HeartbeatReq>,
 ) -> Result<Json<api::HeartbeatResp>, AppError> {
     // Lock the child ID to avoid concurrent updates
     let child_mutex = state.child_mutex(&p.id).await;
     let _child_guard = child_mutex.lock().await;
 
-    state
-        .store
-        .process_usage_minutes(&p.id, &p.device_id, &body.minutes)
-        .await
-        .map_err(|err| match err {
-            crate::storage::StorageError::InvalidInput(msg) => AppError::bad_request(msg),
-            other => AppError::internal(other),
-        })?;
-    let status = state.publish_child_status(&p.id).await?;
+    let now = chrono::Utc::now();
+    let server_time_ms = now.timestamp_millis();
+    let minute = server_time_ms / 60_000;
+    if body.minutes.is_empty() || body.minutes.iter().any(|m| *m > minute + 5) {
+        return Err(AppError::bad_request("Invalid observed minutes"));
+    }
+    if options.defer_future {
+        body.minutes.retain(|m| *m <= minute);
+    }
+    if !body.minutes.is_empty() {
+        state
+            .store
+            .process_usage_minutes(&p.id, &p.device_id, &body.minutes)
+            .await
+            .map_err(|err| match err {
+                crate::storage::StorageError::InvalidInput(msg) => AppError::bad_request(msg),
+                other => AppError::internal(other),
+            })?;
+    }
+    let status = state.publish_status_at(&p.id, now).await?;
 
     Ok(Json(api::HeartbeatResp {
+        server_time_ms: Some(server_time_ms),
         remaining_minutes: status.usable,
         balance: status.debt,
         blocked_by_tasks: false,

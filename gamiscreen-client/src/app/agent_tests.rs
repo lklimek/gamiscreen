@@ -235,3 +235,29 @@ async fn locked_status_failures_do_not_trip_offline_failsafe() {
         "failed polls while locked must not enable the offline re-lock failsafe"
     );
 }
+
+#[tokio::test]
+async fn locked_session_flushes_only_acknowledged_backlog() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pending.log");
+    let now = chrono::Utc::now().timestamp() / 60;
+    std::fs::write(&path, format!("{}\n{}\n", now - 1, now)).unwrap();
+    let platform: Arc<dyn platform::Platform> = Arc::new(LockedPlatform::default());
+    let relocker = ReLocker::new(platform.clone());
+    relocker.enable(Some(0)).await;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let agent = spawn_agent(
+        &cancel,
+        format!("http://{}", listener.local_addr().unwrap()),
+        &relocker,
+        platform,
+        PendingMinutes::load(path.clone()).unwrap(),
+    );
+    let (stream, request) = next_request(&listener, Duration::from_secs(2)).await;
+    assert!(request.starts_with("POST ") && request.contains("defer_future=true"));
+    respond(stream,"200 OK",&format!(r#"{{"server_time_ms":{},"remaining_minutes":10,"balance":0,"blocked_by_tasks":false}}"#,(now-1)*60000)).await;
+    wait_for_relocker(&relocker, false).await;
+    stop(cancel, agent).await;
+    assert_eq!(std::fs::read_to_string(path).unwrap(), format!("{now}\n"));
+}

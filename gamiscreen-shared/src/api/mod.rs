@@ -164,6 +164,11 @@ pub struct DeleteTaskResp {
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct RemainingDto {
+    /// Server clock used for the access decision and acknowledgement of observed minutes.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub server_time_ms: Option<i64>,
+
     pub child_id: String,
     /// Projected usable minutes under the calendar assuming continuous use.
     pub remaining_minutes: i32,
@@ -222,6 +227,11 @@ pub struct HeartbeatReq {
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct HeartbeatResp {
+    /// Server clock used for the access decision and acknowledgement of observed minutes.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub server_time_ms: Option<i64>,
+
     /// Remaining minutes after deducting newly reported usage.
     pub remaining_minutes: i32,
     /// Current account balance (negative = debt from borrowing). Unaffected by usage.

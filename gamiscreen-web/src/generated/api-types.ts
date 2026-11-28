@@ -175,7 +175,11 @@ export type DeleteTaskResp = {
  */
 deleted: boolean, };
 
-export type RemainingDto = { child_id: string, 
+export type RemainingDto = {
+/**
+ * Server clock used for the access decision and acknowledgement of observed minutes.
+ */
+server_time_ms: number | null, child_id: string,
 /**
  * Projected usable minutes under the calendar assuming continuous use.
  */
@@ -227,6 +231,10 @@ export type HeartbeatReq = {
 minutes: Array<number>, };
 
 export type HeartbeatResp = { 
+/**
+ * Server clock used for the access decision and acknowledgement of observed minutes.
+ */
+server_time_ms: number | null,
 /**
  * Remaining minutes after deducting newly reported usage.
  */
