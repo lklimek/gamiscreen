@@ -1,3 +1,4 @@
+pub mod calendar;
 pub mod models;
 pub mod schema;
 
@@ -31,6 +32,8 @@ pub fn generate_task_id(name: &str) -> String {
 /// Structured error type for all storage operations.
 #[derive(Debug, thiserror::Error)]
 pub enum StorageError {
+    #[error("calendar serialization error: {0}")]
+    CalendarJson(#[from] serde_json::Error),
     /// A Diesel ORM error (query failure, constraint violation, etc.)
     #[error("database error: {0}")]
     Database(#[from] diesel::result::Error),
@@ -935,6 +938,11 @@ impl Store {
                     return Ok(());
                 };
 
+                if mins <= 0 {
+                    return Err(StorageError::InvalidInput(
+                        "Edit this task to award positive minutes first".into(),
+                    ));
+                }
                 // Read current account_balance for debt tracking
                 let account_balance: i32 = balances::table
                     .filter(balances::child_id.eq(&child_id))
@@ -1146,10 +1154,9 @@ impl Store {
         // future-timestamp poisoning of screen-time accounting.
         let now_minute = Utc::now().timestamp() / 60;
         let window_past = 7 * 24 * 60; // 7 days back
-        let window_future = 5; // 5 minutes forward (clock skew tolerance)
         if minutes
             .iter()
-            .any(|&m| m < now_minute - window_past || m > now_minute + window_future)
+            .any(|&m| m < now_minute - window_past || m > now_minute)
         {
             return Err(StorageError::InvalidInput(
                 "minute timestamp out of acceptable range".to_string(),
@@ -1163,31 +1170,53 @@ impl Store {
             let mut conn = pool.get()?;
             configure_sqlite_conn(&mut conn)?;
             conn.immediate_transaction(|conn| -> Result<i32, StorageError> {
-                let mut new_count = 0i32;
-                for m in &minutes_vec {
-                    let row = NewUsageMinute {
+                use gamiscreen_shared::api::CalendarMode;
+                use schema::accounted_minutes as account;
+
+                let mut credit = balances::table
+                    .find(&child_owned)
+                    .select(balances::minutes_remaining)
+                    .first::<i32>(conn)?;
+                let mut minutes_vec = minutes_vec;
+                minutes_vec.sort_unstable();
+                minutes_vec.dedup();
+                for m in minutes_vec {
+                    let observation = NewUsageMinute {
                         child_id: &child_owned,
-                        minute_ts: *m,
+                        minute_ts: m,
                         device_id: &device_owned,
                     };
-                    let inserted = diesel::insert_into(usage_minutes::table)
-                        .values(&row)
+                    diesel::insert_into(usage_minutes::table)
+                        .values(&observation)
                         .on_conflict_do_nothing()
                         .execute(conn)?;
-                    new_count += inserted as i32;
-                }
-                if new_count > 0 {
-                    diesel::update(balances::table.filter(balances::child_id.eq(&child_owned)))
-                        .set(
-                            balances::minutes_remaining.eq(balances::minutes_remaining - new_count),
-                        )
+                    let (plan, zone) = calendar::read_at(conn, &child_owned, m, chrono_tz::UTC)?;
+                    let instant = chrono::DateTime::from_timestamp(m * 60, 0)
+                        .ok_or_else(|| StorageError::InvalidInput("Invalid minute".into()))?;
+                    let mode = calendar::mode_at(&plan.windows, zone, instant);
+                    let label = match mode {
+                        CalendarMode::Free => "free",
+                        CalendarMode::Earned => "earned",
+                        CalendarMode::Blocked => "blocked",
+                    };
+                    let cost = i32::from(mode == CalendarMode::Earned && credit > 0);
+                    let inserted = diesel::insert_into(account::table)
+                        .values((
+                            account::child_id.eq(&child_owned),
+                            account::minute_ts.eq(m),
+                            account::mode.eq(label),
+                            account::charged.eq(cost),
+                        ))
+                        .on_conflict_do_nothing()
                         .execute(conn)?;
+                    if inserted != 0 {
+                        credit -= cost;
+                    }
                 }
-                let new_remaining: i32 = balances::table
-                    .filter(balances::child_id.eq(&child_owned))
-                    .select(balances::minutes_remaining)
-                    .first(conn)?;
-                Ok(new_remaining)
+                diesel::update(balances::table.find(&child_owned))
+                    .set(balances::minutes_remaining.eq(credit))
+                    .execute(conn)?;
+                Ok(credit)
             })
         })
         .await?
@@ -2941,6 +2970,24 @@ mod tests {
         assert_eq!(remaining, 6, "remaining after earn 1 + borrow 5");
         let balance = store.get_balance("kid1").await.expect("balance");
         assert_eq!(balance, -5, "debt from borrowing 5");
+
+        let windows = (1..=7)
+            .map(|day| gamiscreen_shared::api::CalendarWindow {
+                day: day.to_string(),
+                start: 0,
+                end: 1440,
+                mode: gamiscreen_shared::api::CalendarMode::Earned,
+            })
+            .collect::<Vec<_>>();
+        diesel::insert_into(schema::calendar_versions::table)
+            .values((
+                schema::calendar_versions::child_id.eq("kid1"),
+                schema::calendar_versions::effective_minute.eq(0_i64),
+                schema::calendar_versions::timezone.eq("UTC"),
+                schema::calendar_versions::windows.eq(serde_json::to_string(&windows).unwrap()),
+            ))
+            .execute(&mut store.pool.get().unwrap())
+            .unwrap();
 
         // 3. Use 6 minutes (remaining=0, balance=-5 — usage doesn't touch balance)
         let now_epoch_min = chrono::Utc::now().timestamp() / 60;

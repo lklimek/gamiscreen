@@ -46,6 +46,10 @@ pub fn export_types(path: impl AsRef<Path>) -> std::io::Result<()> {
         Ok(())
     };
 
+    write_decl(super::CalendarMode::decl(&config))?;
+    write_decl(super::CalendarWindow::decl(&config))?;
+    write_decl(super::CalendarPlan::decl(&config))?;
+    write_decl(super::CalendarView::decl(&config))?;
     write_decl(AuthReq::decl(&config))?;
     write_decl(AuthResp::decl(&config))?;
     write_decl(ChildDto::decl(&config))?;

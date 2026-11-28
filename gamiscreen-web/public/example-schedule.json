@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "windows": [
+    { "day": "Monday", "from": "15:00", "until": "16:30", "mode": "free" },
+    { "day": "Monday", "from": "16:30", "until": "18:00", "mode": "earned" },
+    { "day": "2026-12-21", "from": "16:00", "until": "17:00", "mode": "blocked" }
+  ]
+}

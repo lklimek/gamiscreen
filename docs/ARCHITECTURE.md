@@ -15,16 +15,17 @@
 - Web App: parent and child UI to view remaining time and grant rewards.
 - Clients: Linux and Windows clients available; Android client planned.
 
-## Data Flow (high level)
+## Calendar and usage
 
-- Two independent tracking mechanisms:
-  - **`minutes_remaining`** (screen clock): actual usable screen time. Affected by usage (heartbeats), penalties, borrowing (increases it), and earning (surplus after debt repayment).
-  - **`account_balance`** (virtual bank, stored column): 0 = no debt, negative = debt from borrowing. Only affected by borrowing (decreases) and earning (repays debt first, surplus goes to remaining).
-- Usage only affects `minutes_remaining`. Penalties only affect `minutes_remaining`. Borrowing decreases `account_balance` and increases `minutes_remaining`. Earning repays debt first (increases `account_balance` toward 0), then surplus goes to `minutes_remaining`.
-- **Mandatory tasks** can block screen time even with positive remaining minutes. A task blocks only its assigned children, on its scheduled days, at or after its start time, until completed that family-local day (`timezone`, default `UTC`). The server supplies completion and blocking status to the web app. Parents manage tasks in the database through the Tasks page; deletion preserves completion and reward history.
-- Clients send a heartbeat every minute; the server deduplicates timestamps per child/device and decrements remaining.
-- Locked clients refresh access status every minute without recording usage. Task changes publish status for affected children, and updates track both usable minutes and task blocking so scheduled blocks are delivered even when the stored credit is unchanged.
-- When remaining time reaches zero, tasks are blocking, or the server is unreachable for ~5 minutes, the client locks the session.
+A child has a versioned calendar consisting of weekly windows and family-local date overrides. Each version stores the timezone used to interpret its rules. A specific date overrides a weekly rule for overlapping minutes. Gaps deny access. Task deadlines only organize task lists. The API returns explicit current access to the web calendar.
+
+The server retains the minute-based agent protocol. Effective minutes are projected to the first denied minute within the next 24 hours, assuming continuous use. The projection includes a minute already paid for and follows transitions across allowed windows. Agents poll while locked without adding usage. Calendar edits publish updated access over SSE. The native agent aligns polling to minute boundaries. If refresh fails, the last known permission and the offline failsafe bound continued use.
+
+A device sends UTC epoch minutes for observed unlocked sessions. One SQLite transaction records observations per device, classifies usage against the plan revision in effect at the observed minute, and charges at most once per child and minute. An observed blocked minute and a free minute each have zero cost. New earned observations settle against available credit when received. The current paid minute remains usable until it ends. History includes pre-calendar observations under a legacy category.
+
+The existing reward and debt ledger remains available. Approved tasks grant positive minutes. Parent adjustments and outstanding loans keep their prior accounting semantics. Calendar access remains independent of task completion.
+
+See the [calendar guide](CALENDAR.md) for API and rollout details.
 
 ## Platform Clients
 

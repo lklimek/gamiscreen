@@ -194,6 +194,21 @@ impl Drop for TestServer {
     }
 }
 
+fn seed_earned_calendars(path: &Path) {
+    use diesel::{Connection, RunQueryDsl, SqliteConnection};
+    let mut conn = SqliteConnection::establish(path.to_str().unwrap()).unwrap();
+    let windows = (1..=7)
+        .map(|day| api::CalendarWindow {
+            day: day.to_string(),
+            start: 0,
+            end: 1440,
+            mode: api::CalendarMode::Earned,
+        })
+        .collect::<Vec<_>>();
+    diesel::sql_query("INSERT INTO calendar_versions(child_id,effective_minute,timezone,windows) SELECT id,0,'UTC',? FROM children")
+        .bind::<diesel::sql_types::Text,_>(serde_json::to_string(&windows).unwrap()).execute(&mut conn).unwrap();
+}
+
 async fn start_server(
     tmp_db: &Path,
 ) -> Result<(SocketAddr, tokio::task::JoinHandle<()>), std::io::Error> {
@@ -258,6 +273,7 @@ async fn start_server(
         .await
         .expect("seed");
 
+    seed_earned_calendars(tmp_db);
     let state = server::AppState::new(config, store);
     let app = server::router(state);
 
@@ -326,6 +342,7 @@ async fn start_server_with_tasks(
         .await
         .expect("seed");
 
+    seed_earned_calendars(tmp_db);
     let state = server::AppState::new(config, store);
     let app = server::router(state);
 
@@ -884,7 +901,7 @@ async fn child_access_control() {
             StatusCode::OK,
         )
         .await;
-    assert_eq!(heartbeat.remaining_minutes, 1);
+    assert_eq!(heartbeat.remaining_minutes, 2);
 
     let remaining_after: api::RemainingDto = server
         .request_expect_json(
@@ -895,7 +912,7 @@ async fn child_access_control() {
             StatusCode::OK,
         )
         .await;
-    assert_eq!(remaining_after.remaining_minutes, 1);
+    assert_eq!(remaining_after.remaining_minutes, 2);
 
     // Homework was already rewarded today, so submit a task that is still open.
     server
@@ -1399,7 +1416,7 @@ async fn test_penalty_borrow_earn_remaining_converges_to_balance() {
             StatusCode::OK,
         )
         .await;
-    assert_eq!(resp.remaining_minutes, -3);
+    assert_eq!(resp.remaining_minutes, 0);
     assert_eq!(resp.balance, 0); // still no debt
 
     // +10 lend (borrow) -> remaining recovers, debt created
@@ -1433,7 +1450,7 @@ async fn test_penalty_borrow_earn_remaining_converges_to_balance() {
 }
 
 #[tokio::test]
-async fn test_required_tasks_blocking() {
+async fn test_required_tasks_do_not_block() {
     let tasks = vec![
         Task {
             id: "homework".into(),
@@ -1470,7 +1487,7 @@ async fn test_required_tasks_blocking() {
         )
         .await;
     // Blocked by required tasks, so effective remaining = 0
-    assert_eq!(reward_resp.remaining_minutes, 0);
+    assert_eq!(reward_resp.remaining_minutes, 10);
     assert_eq!(reward_resp.balance, 0); // no borrowing, account_balance = 0
 
     // Step 2: Verify remaining shows blocked
@@ -1483,8 +1500,8 @@ async fn test_required_tasks_blocking() {
             StatusCode::OK,
         )
         .await;
-    assert_eq!(remaining.remaining_minutes, 0);
-    assert!(remaining.blocked_by_tasks);
+    assert_eq!(remaining.remaining_minutes, 10);
+    assert!(!remaining.blocked_by_tasks);
     assert_eq!(remaining.balance, 0);
 
     // Step 3: Complete the required task via reward with task_id (triggers record_task_done)
@@ -1805,7 +1822,7 @@ async fn test_scenario_borrow_while_in_debt() {
 }
 
 #[tokio::test]
-async fn test_scenario_required_tasks_blocking() {
+async fn test_scenario_required_tasks_do_not_block() {
     let tasks = vec![
         Task {
             id: "homework".into(),
@@ -1833,12 +1850,12 @@ async fn test_scenario_required_tasks_blocking() {
         &reward_req("alice", None, Some(30), Some("Custom"), None),
     )
     .await;
-    assert_eq!(r1.remaining_minutes, 0);
+    assert_eq!(r1.remaining_minutes, 30);
     assert_eq!(r1.balance, 0); // no borrowing
 
     let rem = get_remaining(&server, &parent, "alice").await;
-    assert!(rem.blocked_by_tasks);
-    assert_eq!(rem.remaining_minutes, 0);
+    assert!(!rem.blocked_by_tasks);
+    assert_eq!(rem.remaining_minutes, 30);
     assert_eq!(rem.balance, 0);
 
     // Complete required task — unblocks and adds 2 min
@@ -2017,8 +2034,8 @@ async fn test_scenario_required_task_plus_borrowing() {
     assert_eq!(r1.balance, -30); // debt from borrowing
 
     let rem = get_remaining(&server, &parent, "alice").await;
-    assert_eq!(rem.remaining_minutes, 0);
-    assert!(rem.blocked_by_tasks);
+    assert_eq!(rem.remaining_minutes, 30);
+    assert!(!rem.blocked_by_tasks);
     assert_eq!(rem.balance, -30);
 
     // Complete required task — unblocks, 2 min goes to debt repayment

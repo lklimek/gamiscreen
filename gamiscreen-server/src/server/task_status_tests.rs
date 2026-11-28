@@ -71,160 +71,74 @@ fn expect_status(rx: &mut broadcast::Receiver<ServerEvent>, child: &str, blocked
 }
 
 #[tokio::test]
-async fn task_status_delete_releases_a_client_without_a_heartbeat() {
-    let (state, _dir) = setup(30).await;
-    let (_, Json(task)) = api_create_task(
-        State(state.clone()),
-        auth(None),
-        Json(serde_json::from_value(task_body()).unwrap()),
-    )
-    .await
-    .unwrap();
-    let mut rx = state.notif_tx.subscribe();
-    let _ = api_delete_task(
-        State(state.clone()),
-        auth(None),
-        Path(TaskPath { task_id: task.id }),
-    )
-    .await
-    .unwrap();
-    expect_status(&mut rx, "alice", false);
-    assert_eq!(state.store.get_remaining("alice").await.unwrap(), 30);
-}
-
-#[tokio::test]
-async fn task_status_assignment_changes_notify_both_children() {
-    let (state, _dir) = setup(30).await;
-    let mut alice_rx = state.notif_tx.subscribe();
-    let (_, Json(task)) = api_create_task(
-        State(state.clone()),
-        auth(None),
-        Json(serde_json::from_value(task_body()).unwrap()),
-    )
-    .await
-    .unwrap();
-    expect_status(&mut alice_rx, "alice", true);
-    let mut bob_rx = state.notif_tx.subscribe();
-    let mut body = task_body();
-    body["assigned_children"] = json!(["bob"]);
-    let _ = api_update_task(
-        State(state.clone()),
-        auth(None),
-        Path(TaskPath {
-            task_id: task.id.clone(),
-        }),
-        Json(serde_json::from_value(body.clone()).unwrap()),
-    )
-    .await
-    .unwrap();
-    expect_status(&mut alice_rx, "alice", false);
-    expect_status(&mut bob_rx, "bob", true);
-
-    body["mandatory_days"] = json!(0);
-    let _ = api_update_task(
-        State(state.clone()),
-        auth(None),
-        Path(TaskPath { task_id: task.id }),
-        Json(serde_json::from_value(body).unwrap()),
-    )
-    .await
-    .unwrap();
-    expect_status(&mut bob_rx, "bob", false);
-}
-
-#[tokio::test]
-async fn task_status_moving_start_time_forward_releases_block() {
-    let (mut state, _dir) = setup(30).await;
-    // Keep the test's local time before noon, regardless of the UTC test time.
-    use chrono::Timelike;
-    state.config.family_tz = if chrono::Utc::now().hour() < 12 {
-        chrono_tz::UTC
-    } else {
-        chrono_tz::Etc::GMTPlus12
-    };
-    let (_, Json(task)) = api_create_task(
-        State(state.clone()),
-        auth(None),
-        Json(serde_json::from_value(task_body()).unwrap()),
-    )
-    .await
-    .unwrap();
-    let mut rx = state.notif_tx.subscribe();
-    let mut body = task_body();
-    body["mandatory_start_time"] = json!("23:59");
-    let _ = api_update_task(
-        State(state.clone()),
-        auth(None),
-        Path(TaskPath { task_id: task.id }),
-        Json(serde_json::from_value(body).unwrap()),
-    )
-    .await
-    .unwrap();
-    expect_status(&mut rx, "alice", false);
-}
-
-async fn scheduled_transition(minutes: i32) {
-    let (state, _dir) = setup(minutes + 1).await;
+async fn calendar_controls_heartbeat_even_with_due_tasks() {
+    let (state, _dir) = setup(2).await;
+    let child = "alice";
+    state
+        .store
+        .create_task("Homework", 5, 2, 127, Some("00:00"), None)
+        .await
+        .unwrap();
     let minute = chrono::Utc::now().timestamp() / 60;
-    // Duplicate usage is valid and must not change the stored balance.
-    state
-        .store
-        .process_usage_minutes("alice", "device", &[minute])
-        .await
-        .unwrap();
-    assert_eq!(state.store.get_remaining("alice").await.unwrap(), minutes);
-    let _ = api_remaining(
-        State(state.clone()),
-        auth(Some("alice")),
-        Path("alice".into()),
-    )
-    .await
-    .unwrap();
-    let mut rx = state.notif_tx.subscribe();
-    // Activate a task outside the management API, as a clock boundary does.
-    state
-        .store
-        .create_task(
-            "Homework",
-            5,
-            2,
-            127,
-            Some("00:00"),
-            Some(vec!["alice".into()]),
-        )
-        .await
-        .unwrap();
-    let heartbeat = || {
+    let heartbeat = |device: &str| {
         api_device_heartbeat(
             State(state.clone()),
-            auth(Some("alice")),
+            auth(Some(child)),
             Path(ChildDevicePath {
-                id: "alice".into(),
-                device_id: "device".into(),
+                id: child.into(),
+                device_id: device.into(),
             }),
             Json(api::HeartbeatReq {
                 minutes: vec![minute],
             }),
         )
     };
-    let Json(response) = heartbeat().await.unwrap();
-    assert!(response.blocked_by_tasks);
-    expect_status(&mut rx, "alice", true);
-    let _ = heartbeat().await.unwrap();
-    assert!(
-        matches!(rx.try_recv(), Err(broadcast::error::TryRecvError::Empty)),
-        "unchanged status must not repeat notifications"
-    );
-}
-
-#[tokio::test]
-async fn task_status_heartbeat_publishes_scheduled_block() {
-    scheduled_transition(30).await;
-}
-
-#[tokio::test]
-async fn task_status_block_flag_change_is_published_even_with_zero_minutes() {
-    scheduled_transition(0).await;
+    let Json(blocked) = heartbeat("desktop").await.unwrap();
+    assert_eq!(blocked.remaining_minutes, 0);
+    assert!(!blocked.blocked_by_tasks);
+    for mode in [api::CalendarMode::Free, api::CalendarMode::Earned] {
+        let mut plan = state
+            .store
+            .calendar(child.into(), chrono_tz::UTC)
+            .await
+            .unwrap()
+            .0;
+        plan.windows = (1..=7)
+            .map(|day| api::CalendarWindow {
+                day: day.to_string(),
+                start: 0,
+                end: 1440,
+                mode,
+            })
+            .collect();
+        let _ = calendar::update(State(state.clone()), Path(child.into()), Json(plan.clone()))
+            .await
+            .unwrap();
+        let Json(saved) = calendar::view(State(state.clone()), Path(child.into()))
+            .await
+            .unwrap();
+        assert_eq!(saved.mode, mode);
+        assert_eq!(
+            state
+                .store
+                .list_usage_minutes(child, minute, minute + 1)
+                .await
+                .unwrap(),
+            vec![minute]
+        );
+        assert!(matches!(
+            calendar::update(State(state.clone()), Path(child.into()), Json(plan)).await,
+            Err(AppError::CalendarConflict)
+        ));
+        let Json(allowed) = heartbeat("laptop").await.unwrap();
+        assert!(allowed.remaining_minutes > 0);
+        assert!(!allowed.blocked_by_tasks);
+        assert_eq!(
+            state.store.get_remaining(child).await.unwrap(),
+            2,
+            "same minute across devices must keep its original accounting"
+        );
+    }
 }
 
 async fn child_task(state: &AppState) -> Value {
@@ -373,7 +287,7 @@ async fn task_status_refresh_failure_does_not_fail_committed_task_change() {
     )
     .await
     .expect("a committed task change must not be reported as failed");
-    expect_status(&mut rx, "alice", true);
+    expect_status(&mut rx, "alice", false);
     assert!(
         state
             .store

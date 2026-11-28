@@ -397,3 +397,15 @@ export async function deleteTask(taskId: string) {
     method: 'DELETE',
   })
 }
+
+import type { CalendarView, CalendarPlan } from './generated/api-types'
+
+export function getCalendar(child: string) {
+  return request<CalendarView>(tenantPath(`children/${encodeURIComponent(child)}/calendar`))
+}
+
+export function saveCalendar(child: string, plan: CalendarPlan) {
+  return request<void>(tenantPath(`children/${encodeURIComponent(child)}/calendar`), {
+    method: 'PUT', body: JSON.stringify(plan),
+  })
+}

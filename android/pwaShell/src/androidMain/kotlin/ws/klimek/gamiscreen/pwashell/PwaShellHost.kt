@@ -8,6 +8,7 @@ import android.content.Intent
 import android.net.Uri
 import android.util.Log
 import android.webkit.ServiceWorkerController
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -16,6 +17,8 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +31,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -70,6 +74,18 @@ fun PwaShellHost(
     var webView by remember { mutableStateOf<WebView?>(null) }
     val inPreview = LocalInspectionMode.current
     var canNavigateBack by remember { mutableStateOf(false) }
+    var pendingFile by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+    val pickSchedule = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val selected = uri?.takeIf { it.scheme == "content" }
+        pendingFile?.onReceiveValue(selected?.let { arrayOf(it) })
+        pendingFile = null
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            pendingFile?.onReceiveValue(null)
+            pendingFile = null
+        }
+    }
     val context = LocalContext.current
     WebView.setWebContentsDebuggingEnabled(
         (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
@@ -113,6 +129,27 @@ fun PwaShellHost(
                         settings.applyWebDefaults()
                         webChromeClient =
                                 object : WebChromeClient() {
+                                    // TODO: Verify provider selection and cancellation on a physical Android device.
+                                    override fun onShowFileChooser(
+                                            webView: WebView,
+                                            filePathCallback: ValueCallback<Array<Uri>>,
+                                            fileChooserParams: WebChromeClient.FileChooserParams
+                                    ): Boolean {
+                                        if (pendingFile != null) {
+                                            filePathCallback.onReceiveValue(null)
+                                            return true
+                                        }
+                                        pendingFile = filePathCallback
+                                        try {
+                                            pickSchedule.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
+                                        } catch (_: ActivityNotFoundException) {
+                                            pendingFile = null
+                                            filePathCallback.onReceiveValue(null)
+                                            Toast.makeText(context, "No document picker available", Toast.LENGTH_SHORT).show()
+                                        }
+                                        return true
+                                    }
+
                                     override fun onProgressChanged(
                                             view: WebView?,
                                             newProgress: Int

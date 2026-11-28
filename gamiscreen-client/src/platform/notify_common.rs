@@ -35,7 +35,7 @@ pub fn countdown_message(seconds_left: u64) -> NotificationMessage {
 pub fn overtime_message(overdue_secs: u64) -> NotificationMessage {
     NotificationMessage {
         summary: overtime_summary(overdue_secs),
-        body: "Twoje limity są ujemne. Sesja wkrótce zostanie zablokowana ponownie.".to_string(),
+        body: "Dostęp do komputera jest teraz zamknięty. Sprawdź swój harmonogram.".to_string(),
         log: format!("[TIME-NEGATIVE] przekroczono limit o {overdue_secs} s"),
     }
 }

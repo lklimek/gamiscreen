@@ -30,7 +30,7 @@ export function NotificationsPage() {
       window.dispatchEvent(new Event('gamiscreen:notif-refresh'))
       // Navigate to the child's page so the parent can see reward history updated
       window.location.hash = `child/${encodeURIComponent(item.child_id)}`
-    } catch { }
+    } catch (e) { setError(String(e)) }
   }
   async function onDiscard(id: number) {
     try {
@@ -38,7 +38,7 @@ export function NotificationsPage() {
       setItems(prev => prev.filter(x => x.id !== id))
       // Refresh header badge count
       window.dispatchEvent(new Event('gamiscreen:notif-refresh'))
-    } catch { }
+    } catch (e) { setError(String(e)) }
   }
 
   return (

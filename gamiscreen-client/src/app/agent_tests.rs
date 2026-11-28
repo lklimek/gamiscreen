@@ -53,6 +53,7 @@ fn spawn_agent(
     pending_minutes: PendingMinutes,
 ) -> tokio::task::JoinHandle<()> {
     let ctx = MainLoopContext {
+        events: None,
         cfg: ClientConfig { server_url },
         token: "test-token".into(),
         claims: JwtClaims {

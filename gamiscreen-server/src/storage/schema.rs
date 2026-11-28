@@ -132,3 +132,21 @@ diesel::allow_tables_to_appear_in_same_query!(
     push_subscriptions,
     usage_minutes,
 );
+
+diesel::table! {
+    calendar_versions (id) {
+        id -> Integer,
+        child_id -> Text,
+        effective_minute -> BigInt,
+        timezone -> Text,
+        windows -> Text,
+    }
+}
+diesel::table! {
+    accounted_minutes (child_id, minute_ts) {
+        child_id -> Text,
+        minute_ts -> BigInt,
+        mode -> Text,
+        charged -> Integer,
+    }
+}

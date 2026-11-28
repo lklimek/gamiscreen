@@ -1,156 +1,84 @@
 import { useEffect, useState } from "react";
-import { ChildDto, getAuthClaims, getRemaining, listChildren } from "../api";
-import { formatMinutes } from "../formatTime";
+import { getCalendar, listChildren } from "../api";
+import type { CalendarView, ChildDto } from "../generated/api-types";
+import { modeNames } from "../components/ScheduleImport";
 
 export function StatusPage() {
-  const [rows, setRows] = useState<
-    Array<{
-      child: ChildDto;
-      remaining: number;
-      balance: number;
-      blocked: boolean;
-    }>
-  >([]);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-
-  async function load() {
-    setLoading(true);
-    setError(null);
-    try {
-      const claims = getAuthClaims();
-      if (claims?.role === "child") {
-        if (!claims.child_id) throw new Error("Missing child id in token");
-        const rem = await getRemaining(claims.child_id);
-        setRows([
-          {
-            child: { id: claims.child_id, display_name: claims.child_id },
-            remaining: rem.remaining_minutes,
-            balance: rem.balance,
-            blocked: rem.blocked_by_tasks,
-          },
-        ]);
-      } else {
-        const cs = await listChildren();
-        const rems = await Promise.all(cs.map((c) => getRemaining(c.id)));
-        setRows(
-          cs.map((c, i) => ({
-            child: c,
-            remaining: rems[i].remaining_minutes,
-            balance: rems[i].balance,
-            blocked: rems[i].blocked_by_tasks,
+  const [rows, setRows] = useState<{ child: ChildDto; status: CalendarView }[]>(
+    [],
+  );
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  useEffect(() => {
+    let alive = true,
+      sequence = 0;
+    async function load() {
+      const id = ++sequence;
+      try {
+        const children = await listChildren();
+        const next = await Promise.all(
+          children.map(async (child) => ({
+            child,
+            status: await getCalendar(child.id),
           })),
         );
+        if (alive && id === sequence) {
+          setRows(next);
+          setError("");
+        }
+      } catch (e) {
+        if (alive && id === sequence) setError(String(e));
+      } finally {
+        if (alive && id === sequence) setLoading(false);
       }
-    } catch (e: any) {
-      setError(e.message || "Failed to load status");
-    } finally {
-      setLoading(false);
     }
-  }
-
-  useEffect(() => {
-    load();
+    void load();
+    const timer = setInterval(load, 60000);
+    const changed = async (event: Event) => {
+      const childId = (event as CustomEvent).detail?.child_id;
+      if (!childId) return;
+      try {
+        const status = await getCalendar(childId);
+        if (alive)
+          setRows((old) =>
+            old.map((row) =>
+              row.child.id === childId ? { ...row, status } : row,
+            ),
+          );
+      } catch (e) {
+        if (alive) setError(String(e));
+      }
+    };
+    window.addEventListener("gamiscreen:remaining-updated", changed);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+      window.removeEventListener("gamiscreen:remaining-updated", changed);
+    };
   }, []);
-  useEffect(() => {
-    const id = setInterval(() => {
-      load();
-    }, 60_000);
-    return () => clearInterval(id);
-  }, []);
-
   return (
-    <section className="col" style={{ gap: 12 }}>
-      <header
-        className="row"
-        style={{ justifyContent: "space-between", alignItems: "center" }}
-      >
-        <h2 className="title" style={{ margin: 0 }}>
-          Screen Time
-        </h2>
-        <div className="row" style={{ gap: 8 }}>
-          <button
-            className="secondary outline iconButton"
-            onClick={load}
-            disabled={loading}
-            aria-label="Refresh"
-            title={loading ? "Refreshing…" : "Refresh"}
-          >
-            ↻
-          </button>
-        </div>
-      </header>
-      {error && <p className="error">{error}</p>}
-      <div className="grid">
-        {rows.map(({ child, remaining, balance, blocked }) => (
-          <div key={child.id} className="card">
-            <div
-              className="row"
-              style={{ justifyContent: "space-between", alignItems: "center" }}
-            >
-              <strong>{child.display_name}</strong>
-              <a
-                href={`#child/${encodeURIComponent(child.id)}`}
-                role="button"
-                className="secondary"
-              >
-                Details
-              </a>
-            </div>
-            <div className="spacer" />
-            <div
-              style={{
-                fontSize: "1.5rem",
-                fontWeight: 700,
-                color: remaining <= 0 ? "#d00" : undefined,
-              }}
-            >
-              Time left: {formatMinutes(remaining)}
-            </div>
-            <div
-              style={{
-                marginTop: 6,
-                fontSize: 14,
-                color: "var(--muted-color, #666)",
-              }}
-            >
-              {blocked ? "Locked (tasks needed)" : "Active"}
-            </div>
-            {/* R-3: Inline debt explanation — visible without expanding details */}
-            {!blocked && balance < 0 && (
-              <div
-                role="status"
-                style={{
-                  marginTop: 8,
-                  padding: "8px 12px",
-                  borderRadius: 8,
-                  fontSize: 14,
-                  background: "#fffbeb",
-                  color: "#92400e",
-                  border: "1px solid #fde68a",
-                }}
-              >
-                {child.display_name} owes {formatMinutes(Math.abs(balance))}.
-                Earned time pays off the debt first.
-              </div>
-            )}
-            {blocked && (
-              <div
-                role="alert"
-                style={{
-                  marginTop: 8,
-                  padding: "8px 12px",
-                  borderRadius: 8,
-                  fontSize: 14,
-                  background: "#fef2f2",
-                  color: "#dc2626",
-                  border: "1px solid #fecaca",
-                }}
-              >
-                Complete required tasks to unlock screen time
-              </div>
-            )}
-          </div>
+    <section>
+      <h2 className="family-title">Family schedules</h2>
+      {error && <p role="alert">{error}</p>}
+      {loading && <p role="status">Loading schedules…</p>}
+      {!loading && !error && !rows.length && <p>No children configured.</p>}
+      <div className="family-grid">
+        {rows.map(({ child, status }) => (
+          <article key={child.id}>
+            <h3>{child.display_name}</h3>
+            <p className={"calendar-slot " + status.mode}>
+              {status.mode === "earned" && !status.allowed
+                ? "Out of earned time"
+                : modeNames[status.mode]}
+            </p>
+            <p>
+              {status.today_minutes} min used today · {status.credit_minutes}{" "}
+              min in rewards
+            </p>
+            <a href={`#child/${encodeURIComponent(child.id)}`}>
+              Open schedule →
+            </a>
+          </article>
         ))}
       </div>
     </section>
