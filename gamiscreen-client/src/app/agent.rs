@@ -8,7 +8,7 @@ use directories::ProjectDirs;
 use gamiscreen_shared::api::rest::RestError;
 use gamiscreen_shared::api::{self, HeartbeatResp};
 use gamiscreen_shared::jwt::{self, JwtClaims};
-use tokio::time::{Instant, Sleep, sleep};
+use tokio::time::{Instant, Sleep};
 use tracing::{debug, error, info, warn};
 
 use crate::config::ClientConfig;
@@ -84,9 +84,7 @@ pub async fn run(config_path: Option<PathBuf>) -> Result<(), AppError> {
             None
         }
     };
-    if let Some(h) = &hub {
-        relocker.attach_sse(h).await;
-    }
+    let events = hub.as_ref().map(sse::SseHub::subscribe);
 
     let countdown_task = CountdownTask::new(
         HEARTBEAT_INTERVAL_SECS,
@@ -117,6 +115,7 @@ pub async fn run(config_path: Option<PathBuf>) -> Result<(), AppError> {
         let _ = main_loop(
             cancel_child,
             MainLoopContext {
+                events,
                 cfg: cfg_cloned,
                 token: token_cloned,
                 claims: claims_cloned,
@@ -149,6 +148,7 @@ pub async fn run(config_path: Option<PathBuf>) -> Result<(), AppError> {
 }
 
 struct MainLoopContext {
+    events: Option<tokio::sync::broadcast::Receiver<api::ServerEvent>>,
     cfg: ClientConfig,
     token: String,
     claims: JwtClaims,
@@ -165,6 +165,7 @@ async fn main_loop(
     ctx: MainLoopContext,
 ) -> Result<(), AppError> {
     let MainLoopContext {
+        mut events,
         cfg,
         token,
         claims,
@@ -178,44 +179,65 @@ async fn main_loop(
     let base = crate::config::normalize_server_url(&cfg.server_url);
     let mut failures: u32 = 0;
     let fail_fuse_secs = HEARTBEAT_INTERVAL_SECS * 5;
-    let interval = Duration::from_secs(HEARTBEAT_INTERVAL_SECS);
+    let mut permit_end = None;
+    let mut clock_offset_ms = 0_i64;
 
     loop {
         if cancel.is_cancelled() {
             break;
         }
 
-        let start = std::time::Instant::now();
-        let session_locked = platform.is_session_locked().await;
-        debug!(?session_locked, "session lock status checked");
-        let session_locked = matches!(session_locked, Ok(true));
-        let response = if session_locked {
-            countdown_task.cancel().await;
-            api::rest::child_remaining(&base, &claims.tenant_id, &child_id, &token)
-                .await
-                .map(|status| {
-                    Some(HeartbeatResp {
-                        remaining_minutes: status.remaining_minutes,
-                        balance: status.balance,
-                        blocked_by_tasks: status.blocked_by_tasks,
-                    })
-                })
-                .map_err(|e| AppError::Http(format!("status refresh error: {e}")))
-        } else {
-            let now_min: i64 = chrono::Utc::now().timestamp() / 60;
-            if let Err(e) = pending_minutes.insert(now_min) {
-                warn!(error=%e, "failed to append minute to pending log");
+        if permit_end.is_some_and(|end| Instant::now() >= end) {
+            relocker.ensure_enabled(Some(0)).await;
+            permit_end = None;
+        }
+        let next_poll = Duration::from_millis(
+            60_000
+                - (chrono::Utc::now().timestamp_millis() + clock_offset_ms).rem_euclid(60_000)
+                    as u64,
+        );
+        let mut poll_at = Instant::now() + next_poll;
+        let session_state =
+            tokio::time::timeout(Duration::from_secs(2), platform.is_session_locked()).await;
+        debug!(?session_state, "session lock status checked");
+        let session_locked = matches!(session_state, Ok(Ok(true)));
+        if !matches!(session_state, Ok(Ok(_))) {
+            warn!("Unable to observe session state; locking until observation resumes");
+            relocker.ensure_enabled(None).await;
+            tokio::select! { _=cancel.cancelled()=>break, _=tokio::time::sleep_until(poll_at)=>{} }
+            continue;
+        }
+        let request_start = Instant::now();
+        let response = tokio::time::timeout(Duration::from_secs(4), async {
+            let now_min = (chrono::Utc::now().timestamp_millis() + clock_offset_ms) / 60_000;
+            if session_locked {
+                countdown_task.cancel().await;
+            } else if let Err(e) = pending_minutes.insert(now_min) {
+                warn!(error=%e,"Failed to persist observed minute");
             }
-            send_pending(
-                &base,
-                &claims.tenant_id,
-                &child_id,
-                &device_id,
-                &token,
-                &mut pending_minutes,
-            )
-            .await
-        };
+            let batch: Vec<_> = pending_minutes
+                .minutes
+                .range(now_min - 7 * 24 * 60..=now_min + 1)
+                .take(120)
+                .copied()
+                .collect();
+            if batch.is_empty() {
+                refresh_status(&base, &claims.tenant_id, &child_id, &token).await
+            } else {
+                send_pending(
+                    &base,
+                    &claims.tenant_id,
+                    &child_id,
+                    &device_id,
+                    &token,
+                    &mut pending_minutes,
+                    batch,
+                )
+                .await
+            }
+        })
+        .await
+        .unwrap_or_else(|_| Err(AppError::Http("Access refresh timed out".into())));
 
         match response {
             Ok(Some(resp)) => {
@@ -226,9 +248,22 @@ async fn main_loop(
                     "heartbeat ok"
                 );
                 failures = 0;
+                if let Some(ms) = resp.server_time_ms {
+                    clock_offset_ms = ms - chrono::Utc::now().timestamp_millis();
+                    poll_at = request_start
+                        + Duration::from_millis(60_000 - ms.rem_euclid(60_000) as u64);
+                }
+                let until = if resp.remaining_minutes > 0 {
+                    poll_at + Duration::from_secs((resp.remaining_minutes as u64 - 1) * 60)
+                } else {
+                    Instant::now()
+                };
+                permit_end = (resp.remaining_minutes > 0).then_some(until);
                 if resp.remaining_minutes >= 1 {
                     if !session_locked {
-                        countdown_task.tick(resp.remaining_minutes as u64).await;
+                        countdown_task
+                            .tick(until.saturating_duration_since(Instant::now()).as_secs())
+                            .await;
                     }
                     relocker.disable().await;
                 } else {
@@ -256,7 +291,9 @@ async fn main_loop(
                 failures = failures.saturating_add(1);
                 error!(error=%e, failures=failures, "heartbeat failed");
                 let elapsed_fail_secs = HEARTBEAT_INTERVAL_SECS.saturating_mul(failures as u64);
-                if elapsed_fail_secs >= fail_fuse_secs {
+                if elapsed_fail_secs >= fail_fuse_secs
+                    || permit_end.is_none_or(|end| Instant::now() >= end)
+                {
                     warn!(
                         "server unreachable threshold exceeded; enabling re-lock loop as failsafe"
                     );
@@ -266,11 +303,11 @@ async fn main_loop(
             }
         }
 
-        let elapsed = start.elapsed();
-        if elapsed < interval {
-            tokio::select! {
-                _ = cancel.cancelled() => { break; }
-                _ = sleep(interval - elapsed) => {}
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            _ = tokio::time::sleep_until(poll_at) => {}
+            event = async {match &mut events {Some(rx)=>rx.recv().await,None=>std::future::pending().await}} => {
+                if matches!(event,Err(tokio::sync::broadcast::error::RecvError::Closed)) {events=None;}
             }
         }
     }
@@ -280,6 +317,23 @@ async fn main_loop(
     Ok(())
 }
 
+async fn refresh_status(
+    base: &str,
+    tenant_id: &str,
+    child_id: &str,
+    token: &str,
+) -> Result<Option<HeartbeatResp>, AppError> {
+    let status = api::rest::child_remaining(base, tenant_id, child_id, token)
+        .await
+        .map_err(|e| AppError::Http(format!("status refresh error: {e}")))?;
+    Ok(Some(HeartbeatResp {
+        server_time_ms: status.server_time_ms,
+        remaining_minutes: status.remaining_minutes,
+        balance: status.balance,
+        blocked_by_tasks: status.blocked_by_tasks,
+    }))
+}
+
 async fn send_pending(
     base: &str,
     tenant_id: &str,
@@ -287,16 +341,23 @@ async fn send_pending(
     device_id: &str,
     token: &str,
     pending_minutes: &mut PendingMinutes,
+    mut minutes: Vec<i64>,
 ) -> Result<Option<HeartbeatResp>, AppError> {
-    if pending_minutes.is_empty() {
-        return Ok(None);
-    }
-    let minutes = pending_minutes.snapshot();
-    let resp = api::rest::child_device_heartbeat_with_minutes(
+    let resp = match api::rest::child_device_heartbeat_with_minutes(
         base, tenant_id, child_id, device_id, token, &minutes,
     )
     .await
-    .map_err(|e| AppError::Http(format!("heartbeat error: {e}")))?;
+    {
+        Ok(response) => response,
+        Err(RestError::Status { status: 400, .. }) => {
+            warn!("Observation timestamps rejected; synchronizing the server clock");
+            return refresh_status(base, tenant_id, child_id, token).await;
+        }
+        Err(e) => return Err(AppError::Http(format!("heartbeat error: {e}"))),
+    };
+    if let Some(ms) = resp.server_time_ms {
+        minutes.retain(|m| *m <= ms / 60_000);
+    }
     pending_minutes.mark_sent(&minutes)?;
     Ok(Some(resp))
 }
@@ -344,14 +405,6 @@ impl PendingMinutes {
 
     fn len(&self) -> usize {
         self.minutes.len()
-    }
-
-    fn is_empty(&self) -> bool {
-        self.minutes.is_empty()
-    }
-
-    fn snapshot(&self) -> Vec<i64> {
-        self.minutes.iter().copied().collect()
     }
 
     fn insert(&mut self, minute: i64) -> Result<(), AppError> {
@@ -495,8 +548,7 @@ impl CountdownTask {
         Self { cmd_tx: tx }
     }
 
-    async fn tick(&self, left_mins: u64) {
-        let left_secs = left_mins * 60;
+    async fn tick(&self, left_secs: u64) {
         if let Err(e) = self
             .cmd_tx
             .send(CountdownCommand::Update { left_secs })
@@ -609,7 +661,6 @@ enum CountdownAction {
 struct ReLocker {
     platform: Arc<dyn platform::Platform>,
     handle: std::sync::Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
-    sse_task: std::sync::Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
 }
 
 impl ReLocker {
@@ -617,7 +668,6 @@ impl ReLocker {
         Self {
             platform,
             handle: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
-            sse_task: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
         }
     }
 
@@ -692,46 +742,8 @@ impl ReLocker {
         self.platform.hide_notification().await;
     }
 
-    async fn attach_sse(&self, hub: &sse::SseHub) {
-        let mut guard = self.sse_task.lock().await;
-        if guard.is_some() {
-            return;
-        }
-        let mut rx = hub.subscribe();
-        let relocker = self.clone();
-        let handle = tokio::spawn(async move {
-            loop {
-                match rx.recv().await {
-                    Ok(gamiscreen_shared::api::ServerEvent::RemainingUpdated {
-                        remaining_minutes,
-                        ..
-                    }) => {
-                        if remaining_minutes > 0 {
-                            relocker.disable().await;
-                        } else {
-                            relocker.enable(Some(remaining_minutes)).await;
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                        tracing::warn!(missed=%n, "SSE relocker subscriber lagged; resyncing");
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                }
-            }
-            tracing::warn!(
-                "SSE relocker subscriber exiting; no longer responding to server events"
-            );
-        });
-        *guard = Some(handle);
-    }
-
     async fn shutdown(&self) {
         self.disable().await;
-        let mut s = self.sse_task.lock().await;
-        if let Some(h) = s.take() {
-            h.abort();
-        }
     }
 
     fn relock_delay(initial_lock_at: Instant) -> Duration {

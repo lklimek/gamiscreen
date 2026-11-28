@@ -112,8 +112,8 @@ export function TaskFormPage({ taskId }: TaskFormPageProps) {
     }
 
     const mins = parseInt(minutes, 10);
-    if (!minutes || !Number.isFinite(mins) || mins === 0) {
-      setMinutesError("Minutes must be non-zero");
+    if (!minutes || !Number.isFinite(mins) || mins <= 0) {
+      setMinutesError("Reward minutes must be positive");
       valid = false;
     } else {
       setMinutesError(null);
@@ -299,7 +299,7 @@ export function TaskFormPage({ taskId }: TaskFormPageProps) {
                 setMinutes(e.target.value);
                 setMinutesError(null);
               }}
-              placeholder="15 or -5"
+              placeholder="15"
               inputMode="numeric"
               style={{ width: "14ch", textAlign: "right" }}
               aria-invalid={minutesError ? true : undefined}

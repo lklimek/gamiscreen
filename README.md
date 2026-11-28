@@ -1,28 +1,20 @@
 ## TL;DR
 
-Gamiscreen is a self-hosted parental control tool that turns good habits into screen time. Parents grant minutes for completed tasks; a lightweight Linux agent enforces limits when time runs out.
-
-- Simple: grant minutes with one tap; see what’s left at a glance.
-- Reliable: the Linux client enforces limits, even if the server is briefly offline.
-- Private: runs on your own machine; no cloud required.
+Gamiscreen is a self-hosted family screen-time calendar. Parents schedule free time, earned time, and blocked hours for each child. The server counts observed screen time across devices, including free use.
 
 ## Features
 
-- Reward minutes for tasks or custom amounts; instant updates to remaining time.
-- Parent dashboard with auto-refresh to monitor all children.
-- Child view shows remaining time and today’s tasks at a glance.
-- Parents manage task priorities, child assignments and mandatory schedules in the Tasks page. See [configuration](docs/CONFIGURATION.md) for family timezone settings.
-- Enforced limits on Linux: screen locks when time is up or offline for >5 minutes.
-- Pre-lock countdown warning: fixed 45-second notification before a lock fires.
-- Child push alerts on mobile/desktop (installable PWA): receive updates when remaining time reaches 5 minutes or increases.
-- Built-in web app served by the server; no extra hosting needed.
-- Auto-update: server embeds a manifest of the latest client binaries; Linux client self-updates on start.
+- Edit a recurring weekly plan and override individual dates in the family timezone. Unscheduled hours are blocked.
+- Import a JSON schedule with a preview before replacing the plan. See the [calendar guide](docs/CALENDAR.md).
+- Award minutes for tasks. Earned windows spend the reward balance. Free windows work with zero credit.
+- See each child’s current access, credit, daily usage and usage history. Linux and Windows agents enforce the server decision.
+- The server embeds the management web app and the client update manifest.
 
 ## Platforms
 
 - Linux client: supported today.
 - Android client: planned.
-- Windows client: planned.
+- Windows client: supported.
 
 Build requirements: Rust **1.99.1**, Node.js **26.13.0 LTS**, and (for Android) JDK **25 LTS**. See [installation](docs/INSTALL.md) and [Android tooling](docs/ANDROID.md).
 

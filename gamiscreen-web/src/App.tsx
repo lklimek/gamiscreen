@@ -419,19 +419,19 @@ export function App() {
             <a href="#status" style={{ textDecoration: 'none' }}>
               <h1 className="title" style={{ margin: 0 }}>Gamiscreen</h1>
             </a>
-            <p className="subtitle" style={{ margin: 0 }}>Reward earned screen time</p>
+
           </div>
           {authReady && (
             <div className="row" style={{ alignItems: 'center', gap: 8, position: 'relative' }}>
               {claims?.role === 'parent' && (
                 <button
-                  className="secondary outline iconButton"
+                  className="secondary outline inboxButton"
                   onClick={() => nav('notifications')}
                   aria-label={`Notifications (${notifCount})`}
                   title={`Notifications (${notifCount})`}
                   style={{ position: 'relative' }}
                 >
-                  🔔
+                  <span aria-hidden="true">Inbox</span>
                   {notifCount > 0 && (
                     <span style={{ position: 'absolute', top: -6, right: -6, background: '#d00', color: '#fff', borderRadius: 12, fontSize: 10, padding: '1px 6px' }}>{notifCount}</span>
                   )}

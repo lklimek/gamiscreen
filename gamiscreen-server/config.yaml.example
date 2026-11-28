@@ -31,7 +31,7 @@ tasks:
   - id: "homework"
     name: "Homework done"
     minutes: 30
-    required: true  # child must complete this daily before screen time is unlocked
+    required: true  # show this task as due each day
   - id: "chores"
     name: "Chores completed"
     minutes: 15

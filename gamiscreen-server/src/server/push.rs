@@ -36,6 +36,7 @@ struct PushServiceInner {
 struct RemainingSnapshot {
     last_seen: DateTime<Utc>,
     last_remaining: i32,
+    last_credit: Option<i32>,
     sent_threshold: bool,
 }
 
@@ -98,10 +99,11 @@ impl PushServiceInner {
             ServerEvent::RemainingUpdated {
                 child_id,
                 remaining_minutes,
+                credit_minutes,
                 ..
             } => {
                 if !self
-                    .should_push_remaining(child_id, *remaining_minutes)
+                    .should_push_remaining(child_id, *remaining_minutes, *credit_minutes)
                     .await
                 {
                     return Ok(());
@@ -208,7 +210,12 @@ impl PushServiceInner {
 }
 
 impl PushServiceInner {
-    async fn should_push_remaining(&self, child_id: &str, remaining: i32) -> bool {
+    async fn should_push_remaining(
+        &self,
+        child_id: &str,
+        remaining: i32,
+        credit: Option<i32>,
+    ) -> bool {
         let mut map = self.recent_remaining.lock().await;
         let now = Utc::now();
         let entry = map
@@ -216,6 +223,7 @@ impl PushServiceInner {
             .or_insert(RemainingSnapshot {
                 last_seen: now,
                 last_remaining: remaining,
+                last_credit: credit,
                 sent_threshold: false,
             });
 
@@ -223,7 +231,11 @@ impl PushServiceInner {
         let prev_remaining = entry.last_remaining;
         entry.last_remaining = remaining;
 
-        let increased = remaining > prev_remaining;
+        let increased = remaining > prev_remaining
+            || credit
+                .zip(entry.last_credit)
+                .is_some_and(|(now, old)| now > old);
+        entry.last_credit = credit;
         if increased {
             entry.sent_threshold = remaining <= 5;
             return true;

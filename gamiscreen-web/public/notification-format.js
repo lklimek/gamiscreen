@@ -2,6 +2,9 @@
   function formatRemaining(event) {
     const minutes = typeof event.remaining_minutes === 'number' ? event.remaining_minutes : null;
     const name = event.display_name || event.child_id || 'child';
+    if (typeof event.credit_minutes === 'number') {
+      return { title: 'Gamiscreen', body: name + (minutes > 0 ? ' can use the computer.' : ' is currently blocked.') + ' Reward credit: ' + event.credit_minutes + ' min.', url: event.child_id ? '#child/' + encodeURIComponent(event.child_id) : '#status' };
+    }
     if (minutes == null) {
       return {
         title: 'Gamiscreen',

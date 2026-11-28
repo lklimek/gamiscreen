@@ -1,5 +1,6 @@
 mod acl;
 pub mod auth;
+mod calendar;
 mod config;
 mod push;
 mod rate_limit;
@@ -34,7 +35,26 @@ const MAX_PUSH_SUBSCRIPTIONS_PER_CHILD: i64 = 10;
 
 type ChildLockMap =
     std::sync::Arc<Mutex<std::collections::HashMap<String, std::sync::Arc<Mutex<()>>>>>;
-type ChildStatus = (i32, i32, bool);
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ChildStatus {
+    usable: i32,
+    debt: i32,
+    credit: i32,
+    mode: api::CalendarMode,
+    revision: i32,
+}
+
+impl ChildStatus {
+    fn event(self, child: &str) -> ServerEvent {
+        ServerEvent::RemainingUpdated {
+            child_id: child.into(),
+            remaining_minutes: self.usable,
+            balance: self.debt,
+            blocked_by_tasks: false,
+            credit_minutes: Some(self.credit),
+        }
+    }
+}
 type PublishedStatusMap = std::sync::Arc<Mutex<std::collections::HashMap<String, ChildStatus>>>;
 
 #[derive(Clone)]
@@ -82,17 +102,19 @@ impl AppState {
 
     // Call while holding the child's mutex so status events preserve update order.
     async fn publish_child_status(&self, child_id: &str) -> Result<ChildStatus, AppError> {
-        let status @ (remaining_minutes, balance, blocked_by_tasks) =
-            self.compute_child_status(child_id).await?;
+        self.publish_status_at(child_id, chrono::Utc::now()).await
+    }
+
+    async fn publish_status_at(
+        &self,
+        child_id: &str,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<ChildStatus, AppError> {
+        let status = self.compute_child_status(child_id, now).await?;
         let mut published = self.published_status.lock().await;
         if published.get(child_id).copied() != Some(status) {
             published.insert(child_id.to_string(), status);
-            self.dispatch_event(ServerEvent::RemainingUpdated {
-                child_id: child_id.to_string(),
-                remaining_minutes,
-                balance,
-                blocked_by_tasks,
-            });
+            self.dispatch_event(status.event(child_id));
         }
         Ok(status)
     }
@@ -114,24 +136,42 @@ impl AppState {
     }
 
     /// Compute (effective_remaining, balance, blocked_by_tasks) for a child.
-    async fn compute_child_status(&self, child_id: &str) -> Result<(i32, i32, bool), AppError> {
-        let remaining = self
+    async fn compute_child_status(
+        &self,
+        child_id: &str,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<ChildStatus, AppError> {
+        let (remaining, paid) = self
             .store
-            .get_remaining(child_id)
+            .current_credit(child_id.into(), now.timestamp() / 60)
             .await
             .map_err(AppError::internal)?;
-        let all_done = self
+        let (plan, tz) = self
             .store
-            .all_required_tasks_done_today(child_id, self.config.family_tz)
+            .calendar(child_id.to_owned(), self.config.family_tz)
             .await
             .map_err(AppError::internal)?;
-        let effective = if all_done { remaining } else { 0 };
+        let effective = crate::storage::calendar::usable_minutes(
+            &plan,
+            tz,
+            now,
+            remaining.max(0).saturating_add(i32::from(
+                paid && crate::storage::calendar::mode_at(&plan.windows, tz, now)
+                    == api::CalendarMode::Earned,
+            )),
+        );
         let balance = self
             .store
             .get_balance(child_id)
             .await
             .map_err(AppError::internal)?;
-        Ok((effective, balance, !all_done))
+        Ok(ChildStatus {
+            usable: effective,
+            debt: balance,
+            credit: remaining,
+            mode: crate::storage::calendar::mode_at(&plan.windows, tz, now),
+            revision: plan.revision,
+        })
     }
 
     fn dispatch_event(&self, event: ServerEvent) {
@@ -173,6 +213,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/notifications/task-submissions/{id}/discard",
             post(api_discard_submission),
+        )
+        .route(
+            "/children/{id}/calendar",
+            get(calendar::view).put(calendar::update),
         )
         .route("/children/{id}/remaining", get(api_remaining))
         .route("/children/{id}/reward", post(api_child_reward))
@@ -463,8 +507,8 @@ fn validate_task_fields(
     }
 
     // Minutes: non-zero
-    if minutes == 0 {
-        return Err(AppError::bad_request("minutes must be non-zero"));
+    if minutes <= 0 {
+        return Err(AppError::bad_request("Task rewards must be positive"));
     }
 
     // Priority: 1, 2, or 3 (default 2)
@@ -776,12 +820,14 @@ async fn api_remaining(
     // ACL enforced by middleware
     let child_mutex = state.child_mutex(&id).await;
     let _child_guard = child_mutex.lock().await;
-    let (effective, balance, blocked) = state.publish_child_status(&id).await?;
+    let now = chrono::Utc::now();
+    let status = state.publish_status_at(&id, now).await?;
     Ok(Json(api::RemainingDto {
+        server_time_ms: Some(now.timestamp_millis()),
         child_id: id,
-        remaining_minutes: effective,
-        balance,
-        blocked_by_tasks: blocked,
+        remaining_minutes: status.usable,
+        balance: status.debt,
+        blocked_by_tasks: false,
     }))
 }
 
@@ -840,6 +886,11 @@ async fn api_child_reward(
             .map_err(AppError::internal)?
         {
             Some(t) => {
+                if t.minutes <= 0 {
+                    return Err(AppError::bad_request(
+                        "Edit this task to award positive minutes first",
+                    ));
+                }
                 let mut desc = t.name;
                 if let Some(note) = body
                     .description
@@ -897,7 +948,7 @@ async fn api_child_reward(
             other => AppError::internal(other),
         })?;
 
-    let (effective, balance, _) = state.publish_child_status(&p.id).await?;
+    let status = state.publish_child_status(&p.id).await?;
     if body.task_id.is_some()
         && let Ok(count) = state.store.pending_submissions_count().await
     {
@@ -907,8 +958,8 @@ async fn api_child_reward(
     }
 
     Ok(Json(api::RewardResp {
-        remaining_minutes: effective,
-        balance,
+        remaining_minutes: status.usable,
+        balance: status.debt,
     }))
 }
 
@@ -1169,13 +1220,8 @@ async fn sse_notifications(
     {
         let child_mutex = state.child_mutex(&cid).await;
         let _guard = child_mutex.lock().await;
-        if let Ok((rem, balance, blocked)) = state.publish_child_status(&cid).await {
-            init_items.push(ServerEvent::RemainingUpdated {
-                child_id: cid.clone(),
-                remaining_minutes: rem,
-                balance,
-                blocked_by_tasks: blocked,
-            });
+        if let Ok(status) = state.publish_child_status(&cid).await {
+            init_items.push(status.event(&cid));
         }
         // Subscribe under the child mutex, after the snapshot, to avoid stale queued events.
         rx = state.notif_tx.subscribe();
@@ -1255,7 +1301,10 @@ async fn api_approve_submission(
         .store
         .approve_submission(id, &auth.claims.sub)
         .await
-        .map_err(AppError::internal)?;
+        .map_err(|error| match error {
+            crate::storage::StorageError::InvalidInput(message) => AppError::bad_request(message),
+            other => AppError::internal(other),
+        })?;
     if let Some((child_id, _)) = result {
         let child_mutex = state.child_mutex(&child_id).await;
         let _child_guard = child_mutex.lock().await;
@@ -1313,27 +1362,49 @@ async fn api_submit_task(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Default, Deserialize)]
+struct HeartbeatOptions {
+    #[serde(default)]
+    defer_future: bool,
+}
+
 async fn api_device_heartbeat(
     State(state): State<AppState>,
     Extension(_auth): Extension<AuthCtx>,
     Path(p): Path<ChildDevicePath>,
-    Json(body): Json<api::HeartbeatReq>,
+    Query(options): Query<HeartbeatOptions>,
+    Json(mut body): Json<api::HeartbeatReq>,
 ) -> Result<Json<api::HeartbeatResp>, AppError> {
     // Lock the child ID to avoid concurrent updates
     let child_mutex = state.child_mutex(&p.id).await;
     let _child_guard = child_mutex.lock().await;
 
-    state
-        .store
-        .process_usage_minutes(&p.id, &p.device_id, &body.minutes)
-        .await
-        .map_err(AppError::internal)?;
-    let (effective, balance, blocked) = state.publish_child_status(&p.id).await?;
+    let now = chrono::Utc::now();
+    let server_time_ms = now.timestamp_millis();
+    let minute = server_time_ms / 60_000;
+    if body.minutes.is_empty() || body.minutes.iter().any(|m| *m > minute + 5) {
+        return Err(AppError::bad_request("Invalid observed minutes"));
+    }
+    if options.defer_future {
+        body.minutes.retain(|m| *m <= minute);
+    }
+    if !body.minutes.is_empty() {
+        state
+            .store
+            .process_usage_minutes(&p.id, &p.device_id, &body.minutes)
+            .await
+            .map_err(|err| match err {
+                crate::storage::StorageError::InvalidInput(msg) => AppError::bad_request(msg),
+                other => AppError::internal(other),
+            })?;
+    }
+    let status = state.publish_status_at(&p.id, now).await?;
 
     Ok(Json(api::HeartbeatResp {
-        remaining_minutes: effective,
-        balance,
-        blocked_by_tasks: blocked,
+        server_time_ms: Some(server_time_ms),
+        remaining_minutes: status.usable,
+        balance: status.debt,
+        blocked_by_tasks: false,
     }))
 }
 
@@ -1471,6 +1542,7 @@ pub enum AppError {
     BadRequest(String),
     Unauthorized,
     Forbidden,
+    CalendarConflict,
     NotFound(String),
     TooManyRequests { retry_after_secs: u64 },
     Internal(String),
@@ -1498,6 +1570,13 @@ impl axum::response::IntoResponse for AppError {
     fn into_response(self) -> axum::response::Response {
         let (status, msg, kind, detail, extra_headers) = match self {
             AppError::BadRequest(m) => (StatusCode::BAD_REQUEST, m, "bad_request", None, None),
+            AppError::CalendarConflict => (
+                StatusCode::CONFLICT,
+                "Calendar changed. Reload the plan and retry.".into(),
+                "conflict",
+                None,
+                None,
+            ),
             AppError::Unauthorized => (
                 StatusCode::UNAUTHORIZED,
                 "unauthorized".into(),

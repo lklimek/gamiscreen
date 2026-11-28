@@ -10,6 +10,8 @@ pub fn tenant_scope(tenant_id: &str) -> String {
     format!("{}/{}", FAMILY_SCOPE_PREFIX, tenant_id)
 }
 
+pub mod calendar;
+pub use calendar::*;
 pub mod endpoints;
 #[cfg(feature = "rest-client")]
 pub mod rest;
@@ -50,7 +52,7 @@ pub struct TaskDto {
     pub name: String,
     /// Screen-time minutes awarded when this task is completed.
     pub minutes: i32,
-    /// When true, the child must complete this task daily before any screen time unlocks.
+    /// When true, this task has a due schedule.
     pub required: bool,
     /// Priority level: 1 (high), 2 (normal), 3 (low).
     pub priority: i32,
@@ -70,7 +72,7 @@ pub struct TaskWithStatusDto {
     pub name: String,
     /// Screen-time minutes awarded on completion.
     pub minutes: i32,
-    /// When true, this task blocks screen time until completed today.
+    /// When true, this task has a due schedule.
     pub required: bool,
     /// RFC 3339 UTC timestamp of the most recent completion, or `None` if never done.
     pub last_done: Option<String>,
@@ -162,16 +164,19 @@ pub struct DeleteTaskResp {
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct RemainingDto {
+    /// Server clock used for the access decision and acknowledgement of observed minutes.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub server_time_ms: Option<i64>,
+
     pub child_id: String,
-    /// Actual usable screen-time minutes (stored in DB, updated transactionally).
-    /// May include borrowed time. When `blocked_by_tasks` is true, effective remaining is 0.
+    /// Projected usable minutes under the calendar assuming continuous use.
     pub remaining_minutes: i32,
     /// Virtual bank account balance. Zero when no debt exists.
     /// Negative when borrowing creates debt. Earned minutes repay debt before
     /// adding to remaining. Penalties and usage do not affect this value.
     pub balance: i32,
-    /// True when required daily tasks have not been completed.
-    /// While blocked, effective remaining is 0 even if `remaining_minutes` > 0.
+    /// Legacy field. Calendar policies always return false.
     pub blocked_by_tasks: bool,
 }
 
@@ -222,11 +227,16 @@ pub struct HeartbeatReq {
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct HeartbeatResp {
+    /// Server clock used for the access decision and acknowledgement of observed minutes.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub server_time_ms: Option<i64>,
+
     /// Remaining minutes after deducting newly reported usage.
     pub remaining_minutes: i32,
     /// Current account balance (negative = debt from borrowing). Unaffected by usage.
     pub balance: i32,
-    /// Whether required tasks still block screen time.
+    /// Legacy field. Calendar policies always return false.
     pub blocked_by_tasks: bool,
 }
 
@@ -421,5 +431,7 @@ pub enum ServerEvent {
         remaining_minutes: i32,
         balance: i32,
         blocked_by_tasks: bool,
+        #[serde(default)]
+        credit_minutes: Option<i32>,
     },
 }

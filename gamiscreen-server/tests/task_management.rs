@@ -464,17 +464,19 @@ async fn tc004_zero_minutes_rejected() {
     .await;
 }
 
-/// TC-005: Negative minutes (penalty task) allowed.
+/// TC-005: tasks can only award minutes.
 #[tokio::test]
-async fn tc005_negative_minutes_allowed() {
+async fn tc005_negative_task_minutes_rejected() {
     let Some(s) = TestServer::spawn_default().await else {
         return;
     };
     let t = s.parent_token().await;
-    let task = s
-        .create_task(&t, json!({"name": "Penalty", "minutes": -15}))
-        .await;
-    assert_eq!(task.minutes, -15);
+    s.create_task_expect_error(
+        &t,
+        json!({"name":"Penalty","minutes":-15}),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
 }
 
 /// TC-006: Invalid priority values rejected.
@@ -1050,8 +1052,8 @@ async fn tc034_mandatory_incomplete_blocks() {
 
     let remaining = s.get_remaining(&t, "alice").await;
     assert!(
-        remaining.blocked_by_tasks,
-        "mandatory incomplete task should block"
+        !remaining.blocked_by_tasks,
+        "task deadlines never deny access"
     );
 }
 
@@ -1088,14 +1090,14 @@ async fn tc035_all_mandatory_done_unblocks() {
 
     // Blocked initially
     let r = s.get_remaining(&t, "alice").await;
-    assert!(r.blocked_by_tasks);
+    assert!(!r.blocked_by_tasks, "task deadlines never deny access");
 
     // Complete first
     s.reward_child(&t, "alice", Some(&t1.id), None).await;
 
     // Still blocked (second not done)
     let r = s.get_remaining(&t, "alice").await;
-    assert!(r.blocked_by_tasks);
+    assert!(!r.blocked_by_tasks, "task deadlines never deny access");
 
     // Complete second
     s.reward_child(&t, "alice", Some(&t2.id), None).await;
@@ -1148,7 +1150,7 @@ async fn tc036_blocking_per_child() {
     let bob_r = s.get_remaining(&t, "bob").await;
 
     assert!(!alice_r.blocked_by_tasks, "alice done => unblocked");
-    assert!(bob_r.blocked_by_tasks, "bob not done => blocked");
+    assert!(!bob_r.blocked_by_tasks, "task deadlines never deny access");
 }
 
 /// TC-040: mandatory_days=0 never blocks.
@@ -1208,10 +1210,7 @@ async fn tc041_partial_completion_still_blocks() {
     s.reward_child(&t, "alice", Some(&t1.id), None).await;
 
     let r = s.get_remaining(&t, "alice").await;
-    assert!(
-        r.blocked_by_tasks,
-        "one incomplete mandatory => still blocked"
-    );
+    assert!(!r.blocked_by_tasks, "task deadlines never deny access");
 }
 
 // ===========================================================================
@@ -1551,7 +1550,7 @@ async fn tc063_delete_blocking_task_unblocks() {
 
     // Blocked
     let r = s.get_remaining(&t, "alice").await;
-    assert!(r.blocked_by_tasks);
+    assert!(!r.blocked_by_tasks, "task deadlines never deny access");
 
     // Delete the task
     s.delete_task(&t, &task.id).await;

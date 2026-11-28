@@ -30,9 +30,9 @@ Top-level fields
   - `id` (string)
   - `name` (string)
   - `minutes` (number): minutes rewarded when completed.
-  - `required` (bool, optional, default: false): imports as mandatory every day starting at `00:00` in the family timezone. Optional tasks never block screen time.
+  - `required` (bool, optional, default: false): imports as mandatory every day starting at `00:00` in the family timezone. Task schedules organize due dates. Access follows the child calendar.
 
-The Tasks page supports priority, assignment to all or selected children, mandatory days and a start time. To require daily tasks only from **10:00 UTC**, keep `timezone: UTC` and set each mandatory task's start time to `10:00`. Completion earlier that day counts. Screen time can still end earlier when minutes run out.
+The Tasks page supports priority, assignment and due times. The child calendar uses the family timezone when the parent saves a plan. After changing the configured timezone, review and save existing plans to adopt the new zone. See the [calendar guide](CALENDAR.md).
 
 Example
 See `gamiscreen-server/config.yaml.example` for a complete, annotated example including example bcrypt hashes and two children.

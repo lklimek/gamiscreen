@@ -1,3 +1,4 @@
+import { ChildCalendar } from "../components/ChildCalendar";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   getAuthClaims,
@@ -165,7 +166,7 @@ function TaskRow(props: {
       style={taskRowStyle}
       aria-label={
         isBlocking
-          ? `Required task: ${t.name}, ${t.minutes} minutes, currently blocking`
+          ? `Required task: ${t.name}, ${t.minutes} minutes, due now`
           : t.mandatory_days > 0
             ? `Mandatory task: ${t.name}, ${t.minutes} minutes`
             : `Task: ${t.name}, ${t.minutes} minutes`
@@ -207,7 +208,8 @@ function TaskRow(props: {
           {t.minutes > 0 ? "+" : ""}
           {t.minutes} min
         </span>
-        {isParent && (
+        {t.minutes<=0 && <small>Set a positive reward in Tasks to use this task.</small>}
+        {isParent && t.minutes>0 && (
           <button
             className={doneToday ? "contrast" : undefined}
             onClick={() => onConfirm(t)}
@@ -215,7 +217,7 @@ function TaskRow(props: {
             Accept
           </button>
         )}
-        {isChild &&
+        {isChild && t.minutes>0 &&
           (wasSubmitted || doneToday ? (
             <button
               className="secondary"
@@ -239,9 +241,7 @@ function TaskRow(props: {
 export function ChildDetailsPage(props: { childId: string }) {
   const { childId } = props;
   const [displayName, setDisplayName] = useState<string>(childId);
-  const [remaining, setRemaining] = useState<number | null>(null);
   const [balance, setBalance] = useState<number | null>(null);
-  const [blocked, setBlocked] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const claims = getAuthClaims();
@@ -444,9 +444,7 @@ export function ChildDetailsPage(props: { childId: string }) {
         // Non-fatal for this view
       }
       const rem = await getRemaining(childId);
-      setRemaining(rem.remaining_minutes);
       setBalance(rem.balance);
-      setBlocked(rem.blocked_by_tasks);
     } catch (e: any) {
       setError(e.message || "Failed to load");
     } finally {
@@ -464,10 +462,7 @@ export function ChildDetailsPage(props: { childId: string }) {
         e?.detail?.child_id === childId &&
         typeof e.detail.remaining_minutes === "number"
       ) {
-        setRemaining(e.detail.remaining_minutes);
         if (typeof e.detail.balance === "number") setBalance(e.detail.balance);
-        if (typeof e.detail.blocked_by_tasks === "boolean")
-          setBlocked(e.detail.blocked_by_tasks);
       }
     };
     window.addEventListener(
@@ -572,7 +567,6 @@ export function ChildDetailsPage(props: { childId: string }) {
           description,
           is_borrowed: null,
         });
-        setRemaining(resp.remaining_minutes);
         setBalance(resp.balance);
         const nowIso = new Date().toISOString();
         setTasks((prev) =>
@@ -603,7 +597,6 @@ export function ChildDetailsPage(props: { childId: string }) {
           description,
           is_borrowed: confirm.isBorrowed || null,
         });
-        setRemaining(resp.remaining_minutes);
         setBalance(resp.balance);
 
         // Show auto-repayment feedback for non-borrowed positive rewards during debt
@@ -668,118 +661,8 @@ export function ChildDetailsPage(props: { childId: string }) {
           {rewardFeedback}
         </div>
       )}
-      {/* R-1: Hero "Time Left" display */}
-      <div
-        className="card"
-        style={{ padding: "16px 12px", textAlign: "center" }}
-      >
-        <div style={{ fontSize: 14, color: "var(--muted-color, #666)" }}>
-          Time Left
-        </div>
-        <div
-          style={{
-            fontSize: "2.25rem",
-            fontWeight: 700,
-            lineHeight: 1.2,
-            color:
-              typeof remaining === "number" && remaining <= 0
-                ? "#d00"
-                : undefined,
-          }}
-        >
-          {typeof remaining === "number" ? formatMinutes(remaining) : "—"}
-        </div>
-        <div
-          style={{
-            marginTop: 4,
-            fontSize: 14,
-            color: "var(--muted-color, #666)",
-          }}
-        >
-          {blocked ? "Locked (tasks needed)" : "Active"}
-        </div>
-        {/* R-3: Inline debt explanation — visible without expanding details */}
-        {!blocked && typeof balance === "number" && balance < 0 && (
-          <div
-            role="status"
-            style={{
-              marginTop: 12,
-              padding: "8px 12px",
-              borderRadius: 8,
-              fontSize: 14,
-              textAlign: "left",
-              background: "#fffbeb",
-              color: "#92400e",
-              border: "1px solid #fde68a",
-            }}
-          >
-            {displayName} owes {formatMinutes(Math.abs(balance))}. Earned time
-            pays off the debt first.
-          </div>
-        )}
-        {blocked && (
-          <div
-            role="alert"
-            style={{
-              marginTop: 12,
-              padding: "8px 12px",
-              borderRadius: 8,
-              fontSize: 14,
-              textAlign: "left",
-              background: "#fef2f2",
-              color: "#dc2626",
-              border: "1px solid #fecaca",
-            }}
-          >
-            Complete required tasks to unlock screen time
-          </div>
-        )}
-        {/* R-2: Balance in collapsible details section */}
-        <details style={{ marginTop: 12, textAlign: "left" }}>
-          <summary
-            style={{
-              cursor: "pointer",
-              fontSize: 14,
-              color: "var(--muted-color, #666)",
-            }}
-          >
-            Details
-          </summary>
-          <div style={{ marginTop: 8, fontSize: 14 }}>
-            <div className="row" style={{ justifyContent: "space-between" }}>
-              <span>Account Balance</span>
-              <span
-                style={{
-                  color:
-                    typeof balance === "number" && balance < 0
-                      ? "#b91c1c"
-                      : undefined,
-                }}
-                aria-label={
-                  typeof balance === "number" && balance < 0
-                    ? `Account balance: negative ${Math.abs(balance)} minutes`
-                    : undefined
-                }
-              >
-                {typeof balance === "number"
-                  ? balance === 0
-                    ? "No debt"
-                    : formatMinutes(balance)
-                  : "—"}
-              </span>
-            </div>
-            <div
-              className="row"
-              style={{ justifyContent: "space-between", marginTop: 4 }}
-            >
-              <span>Remaining</span>
-              <span>
-                {typeof remaining === "number" ? formatMinutes(remaining) : "—"}
-              </span>
-            </div>
-          </div>
-        </details>
-      </div>
+      {balance!==null && balance<0 && <p>Outstanding loan: {formatMinutes(-balance)}. Rewards repay this first.</p>}
+      <ChildCalendar key={childId} childId={childId} editable={!isChild} />
       {isChild &&
         notificationsSupported &&
         (!notificationsEnabled || notificationPermission !== "granted") && (
@@ -811,14 +694,6 @@ export function ChildDetailsPage(props: { childId: string }) {
         <h3 className="title" style={{ fontSize: 16, marginBottom: 8 }}>
           Tasks
         </h3>
-        {blocked && (
-          <p
-            role="alert"
-            style={{ fontSize: 14, color: "#dc2626", margin: "0 0 8px" }}
-          >
-            Complete all starred (*) tasks to unlock screen time.
-          </p>
-        )}
         {(() => {
           const nowTasks: TaskWithStatusDto[] = [];
           const laterTasks: TaskWithStatusDto[] = [];

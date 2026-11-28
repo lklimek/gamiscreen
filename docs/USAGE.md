@@ -2,20 +2,9 @@
 
 ## Web Workflow
 
-Parent
-1) Log in to the web app.
-2) Status page shows children with remaining minutes (auto‑refresh every 60s; manual refresh available).
-3) Open a child’s details.
-4) Click a task or enter custom minutes to reward.
-5) Confirm. Remaining updates immediately; reward history refreshes.
+Parents open a child from **Family schedules** to edit their calendar, inspect actual usage and manage rewards. The [calendar guide](CALENDAR.md) describes weekly rules, one-date overrides and file import.
 
-Child
-1) Log in to the web app.
-2) Child view shows remaining minutes and assigned tasks; children submit completed tasks for parent approval.
-
-Parents use **Tasks** to create, edit and delete tasks, set priority and child assignments, and choose mandatory days and a start time in the configured family timezone. Tasks under **Now** are optional, currently blocking, or completed today; **Later** contains mandatory tasks that are not yet due. A mandatory task must have at least one scheduled day. Deleted tasks disappear from active lists while past completions and rewards remain available.
-
-Changing a task's schedule, assignments or mandatory status, or deleting it, updates connected clients. Locked clients also refresh access status every 60 seconds without consuming minutes. Once access is allowed again, the client stops re-locking; the child can unlock the session normally.
+Children can read their own schedule, view credit and submit tasks. Mandatory days and start times organize the task list. Approval adds minutes to the reward account. The calendar determines when earned minutes can be spent. Locked clients poll for a new access decision so children can unlock normally once access becomes available.
 
 The child view refreshes pending submissions from the server every 60 seconds or when **Refresh** is pressed. After rejection, a task can be submitted again. Approved recurring tasks become available again on the next family-local day. Reloading the page preserves the status of submissions that are still pending.
 

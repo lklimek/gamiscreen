@@ -260,3 +260,47 @@ dialog::-webkit-scrollbar {
   white-space: nowrap;
   border: 0;
 }
+
+body { background: #f5f3ed; color: #20342f; }
+.container { max-width: 960px; }
+.card, article { background: #fffef9; box-shadow: none; border-color: #cbd2c8; }
+.family-title, .calendar h3 { font-family: Georgia, serif; font-weight: 500; letter-spacing: -.035em; }
+.family-title { font-size: clamp(2rem,6vw,3.6rem); }
+.family-grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit,minmax(min(100%,260px),1fr)); }
+.calendar { padding: clamp(14px,3vw,28px); }
+.calendar-summary,.calendar-heading,.calendar-times,.calendar-actions,.calendar-slot { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+.calendar-summary { gap: 1.4rem; padding-bottom: 1rem; border-bottom: 1px solid #bbc6b9; }
+.calendar-summary strong,.calendar-summary small { display: block; }
+.calendar-summary strong { font-size: 1.45rem; }
+.calendar-heading { justify-content: space-between; margin: 1.2rem 0; }
+.calendar-heading h3,.calendar-heading label,.calendar input,.calendar select,.calendar button { margin-bottom: 0; }
+.calendar-band { display: flex; height: 12px; border-radius: 8px; overflow: hidden; margin: 12px 0; }
+.calendar-slot { padding: .6rem .8rem; margin: .4rem 0; border-radius: 5px; }
+.calendar-slot small { margin-left: auto; }
+.calendar-slot button { width: auto; font-size: .8rem; padding: .25rem .65rem; color: inherit; border-color: currentColor; }
+.calendar .blocked,.family-grid .blocked { background: #eeded6; color: #64382e; }
+.calendar .free,.family-grid .free { background: #cce7d7; color: #193e32; }
+.calendar .earned,.family-grid .earned { background: #e2dcf1; color: #442f61; }
+.calendar-editor { margin-top: 1rem; background: #f3f3ec; padding: 1rem; border-radius: 8px; }
+.calendar-editor label { margin-bottom: .65rem; }
+.calendar-actions button,.calendar > button { width: auto; }
+.calendar > button { margin-top: .8rem; }
+
+.container > article { background: transparent; border: 0; }
+.container > article > header { background: transparent; border-bottom: 1px solid #aeb9ae; margin-bottom: 1.5rem; }
+.container > article > header h1 { letter-spacing: -.04em; color: #244536; }
+.container > article > header h1::before { content: "◒"; margin-right: .4em; color: #a54e39; }
+.calendar-breakdown { color: #44594c; font-size: .85rem; margin-top: .65rem; }
+.calendar details { margin-top: 1.1rem; }
+.calendar-slot span { font-variant-numeric: tabular-nums; }
+.calendar-actions button, .calendar > button { --pico-primary-background: #264b3d; --pico-primary-border: #264b3d; }
+.inboxButton { width: auto; margin: 0; padding: .4rem .6rem; }
+@media (max-width: 600px) {
+ .container > article { padding: 8px 0; }
+ .container > article > header { margin: 0 0 1rem; padding: .4rem 0 .8rem; }
+ .calendar-slot { display: grid; grid-template-columns: 1fr auto; gap: .25rem .5rem; }
+ .calendar-slot small { margin-left: 0; }
+ .calendar-slot button { justify-self: end; }
+ .calendar-summary { display: grid; grid-template-columns: 1fr 1fr; gap: .65rem; }
+ .calendar-summary > :first-child { grid-column: 1/-1; }
+}
